@@ -56,6 +56,7 @@ import okio.sink
 import org.slf4j.LoggerFactory
 import java.io.File
 import java.lang.Long.max
+import java.nio.file.Path
 import kotlin.coroutines.coroutineContext
 
 
@@ -112,7 +113,7 @@ class DefaultFlowController : FlowController {
  */
 class Orchestra(
     private val maestro: Maestro,
-    private val screenshotsDir: File? = null, // TODO(bartekpacia): Orchestra shouldn't interact with files directly.
+    private val screenshotsDir: Path? = null, // TODO(bartekpacia): Orchestra shouldn't interact with files directly.
     private val lookupTimeoutMs: Long = 17000L,
     private val optionalLookupTimeoutMs: Long = 7000L,
     private val httpClient: OkHttpClient? = null,
@@ -944,34 +945,40 @@ class Orchestra(
         config: MaestroConfig?,
         subflowConfig: MaestroConfig?,
     ): Boolean {
-        executeDefineVariablesCommands(commands, config)
-        // filter out DefineVariablesCommand to not execute it twice
-        val filteredCommands = commands.filter { it.asCommand() !is DefineVariablesCommand }
+        // Enter environment scope to isolate environment variables for this subflow
+        jsEngine.enterEnvScope()
+        return try {
+            executeDefineVariablesCommands(commands, config)
+            // filter out DefineVariablesCommand to not execute it twice
+            val filteredCommands = commands.filter { it.asCommand() !is DefineVariablesCommand }
 
-        var flowSuccess = false
-        val onCompleteSuccess: Boolean
-        try {
-            val onStartSuccess = subflowConfig?.onFlowStart?.commands?.let {
-                executeSubflowCommands(it, config)
-            } ?: true
+            var flowSuccess = false
+            val onCompleteSuccess: Boolean
+            try {
+                val onStartSuccess = subflowConfig?.onFlowStart?.commands?.let {
+                    executeSubflowCommands(it, config)
+                } ?: true
 
-            if (onStartSuccess) {
-                flowSuccess = executeSubflowCommands(filteredCommands, config)
+                if (onStartSuccess) {
+                    flowSuccess = executeSubflowCommands(filteredCommands, config)
+                }
+            } catch (e: Throwable) {
+                throw e
+            } finally {
+                onCompleteSuccess = subflowConfig?.onFlowComplete?.commands?.let {
+                    executeSubflowCommands(it, config)
+                } ?: true
             }
-        } catch (e: Throwable) {
-            throw e
+            onCompleteSuccess && flowSuccess
         } finally {
-            onCompleteSuccess = subflowConfig?.onFlowComplete?.commands?.let {
-                executeSubflowCommands(it, config)
-            } ?: true
+            jsEngine.leaveEnvScope()
         }
-        return onCompleteSuccess && flowSuccess
     }
 
     private fun takeScreenshotCommand(command: TakeScreenshotCommand): Boolean {
         val pathStr = command.path + ".png"
         val file = screenshotsDir
-            ?.let { File(it, pathStr) }
+            ?.let { it.resolve(pathStr).toFile() }
             ?: File(pathStr)
 
         maestro.takeScreenshot(file, false)
@@ -982,7 +989,7 @@ class Orchestra(
     private fun startRecordingCommand(command: StartRecordingCommand): Boolean {
         val pathStr = command.path + ".mp4"
         val file = screenshotsDir
-            ?.let { File(it, pathStr) }
+            ?.let { it.resolve(pathStr).toFile() }
             ?: File(pathStr)
         screenRecording = maestro.startScreenRecording(file.sink().buffer())
         return false
