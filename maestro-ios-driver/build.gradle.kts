@@ -44,6 +44,12 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
     }
 }
 
+kotlin {
+    jvmToolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
 tasks.named<Test>("test") {
     useJUnitPlatform()
 }

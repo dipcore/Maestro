@@ -112,6 +112,12 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
     }
 }
 
+kotlin {
+    jvmToolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
 tasks.create("createProperties") {
     dependsOn("processResources")
 

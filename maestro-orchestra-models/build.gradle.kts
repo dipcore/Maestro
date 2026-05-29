@@ -21,6 +21,12 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
     }
 }
 
+kotlin {
+    jvmToolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
 dependencies {
     implementation(project(":maestro-client"))
 
