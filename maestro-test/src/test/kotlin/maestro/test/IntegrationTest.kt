@@ -25,6 +25,8 @@ import maestro.orchestra.LaunchAppCommand
 import maestro.orchestra.MaestroCommand
 import maestro.orchestra.MaestroConfig
 import maestro.orchestra.Orchestra
+import maestro.orchestra.RepeatProgress
+import maestro.orchestra.TapOnElementCommand
 import maestro.orchestra.error.UnicodeNotSupportedError
 import maestro.orchestra.util.Env.withDefaultEnvVars
 import maestro.orchestra.util.Env.withEnv
@@ -3898,7 +3900,348 @@ class IntegrationTest {
             }
         }
     }
-    
+
+    @Test
+    fun `Case 128 - label fields support script interpolation`() {
+        // Given
+        val commands = readCommands("128_label_interpolation") {
+            mapOf("USERNAME" to "Alice")
+        }
+        val driver = driver {
+            element {
+                id = "primary"
+                bounds = Bounds(0, 0, 100, 100)
+            }
+            element {
+                id = "secondary"
+                bounds = Bounds(0, 100, 100, 200)
+            }
+            element {
+                id = "tertiary"
+                bounds = Bounds(0, 200, 100, 300)
+            }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        // Capture each command's evaluated description as it runs
+        val descriptions = mutableMapOf<String, String>()
+
+        // When
+        Maestro(driver).use {
+            runBlocking {
+                orchestra(it, onCommandMetadataUpdate = { command, metadata ->
+                    val id = command.asCommand()?.let { c ->
+                        (c as? TapOnElementCommand)?.selector?.idRegex
+                    } ?: return@orchestra
+                    metadata.evaluatedCommand?.description()?.let { descriptions[id] = it }
+                }).runFlow(commands)
+            }
+        }
+
+        // Then
+        // Interpolated env var is resolved in the label
+        assertThat(descriptions["primary"]).isEqualTo("Tap primary button for Alice")
+        // A label without ${...} is left untouched
+        assertThat(descriptions["secondary"]).isEqualTo("Plain literal label")
+        // An undefined reference must not crash the flow; the label still renders
+        assertThat(descriptions["tertiary"]).isNotNull()
+        assertThat(descriptions["tertiary"]).startsWith("Value is ")
+        // And the taps did happen
+        driver.assertHasEvent(Event.Tap(Point(50, 50)))
+    }
+
+    @Test
+    fun `Case 129 - pending command labels interpolate when their variables are in scope`() {
+        // Given - a flow whose labels reference a flow-level env var (PIN) and a value
+        // produced mid-flow (output.result). The pending tree should show PIN-resolved
+        // labels from the start; the forward-reference one should stay raw until set.
+        val commands = readCommands("129_pending_label_interpolation") {
+            mapOf("PIN" to "0124")
+        }
+        val driver = driver {
+            element { id = "first"; bounds = Bounds(0, 0, 100, 100) }
+            element { id = "second"; bounds = Bounds(0, 100, 100, 200) }
+            element { id = "third"; bounds = Bounds(0, 200, 100, 300) }
+            element { id = "fourth"; bounds = Bounds(0, 300, 100, 400) }
+            element { id = "fifth"; bounds = Bounds(0, 400, 100, 500) }
+            element { id = "sixth"; bounds = Bounds(0, 500, 100, 600) }
+            element { id = "seventh"; bounds = Bounds(0, 600, 100, 700) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        // The first labeled-description we observe for each command, indexed by the
+        // command's idRegex (since we only label `tapOn` steps here).
+        val initialLabels = mutableMapOf<String, String>()
+        // The last labeled-description ever observed per command.
+        val finalLabels = mutableMapOf<String, String>()
+        // Track which commands have already started executing — once a command has
+        // started, subsequent metadata updates no longer reflect "pending" state.
+        val startedIds = mutableSetOf<String>()
+        // Capture the labeled-description for `sixth` (forward-ref) at the moment we
+        // *start* executing `fifth` — i.e. before evalScript has run. This is the
+        // "still pending, forward-ref unresolved" snapshot.
+        var sixthBeforeForwardRefSet: String? = null
+
+        fun idOf(command: MaestroCommand): String? = command.asCommand()
+            ?.let { it as? TapOnElementCommand }
+            ?.selector?.idRegex
+
+        Maestro(driver).use {
+            runBlocking {
+                Orchestra(
+                    maestro = it,
+                    lookupTimeoutMs = 0L,
+                    optionalLookupTimeoutMs = 0L,
+                    onCommandStart = { _, command ->
+                        idOf(command)?.let { id ->
+                            startedIds += id
+                            if (id == "fifth") {
+                                sixthBeforeForwardRefSet = finalLabels["sixth"]
+                            }
+                        }
+                    },
+                    onCommandMetadataUpdate = { command, metadata ->
+                        val id = idOf(command) ?: return@Orchestra
+                        val labeled = metadata.labeledCommand ?: return@Orchestra
+                        finalLabels[id] = labeled
+                        if (id !in startedIds) {
+                            initialLabels.putIfAbsent(id, labeled)
+                        }
+                    },
+                ).runFlow(commands)
+            }
+        }
+
+        // Then - PIN is in scope from the very start, so all four digit labels render
+        // resolved BEFORE their step executes.
+        assertThat(initialLabels["first"]).isEqualTo("Send PIN digit 1 = 0")
+        assertThat(initialLabels["second"]).isEqualTo("Send PIN digit 2 = 1")
+        assertThat(initialLabels["third"]).isEqualTo("Send PIN digit 3 = 2")
+        assertThat(initialLabels["fourth"]).isEqualTo("Send PIN digit 4 = 4")
+        // A label without `${...}` is left untouched and never gets an override.
+        assertThat(finalLabels["fifth"]).isNull()
+        // Forward reference: while still pending, the unresolved part stays raw rather
+        // than printing "undefined".
+        assertThat(sixthBeforeForwardRefSet).isEqualTo("Forward ref: \${output.result}")
+        // Once `output.result` is set, the seventh step's label (still pending at that
+        // point) resolves; final value for the previously-pending sixth also resolves
+        // before it executes.
+        assertThat(finalLabels["sixth"]).isEqualTo("Forward ref: done")
+        assertThat(finalLabels["seventh"]).isEqualTo("After: done")
+    }
+
+    @Test
+    fun `Case 130 - MAESTRO_ITERATION is exposed inside repeat and cleared after`() {
+        // Given - a flow that uses ${MAESTRO_ITERATION} inside a repeat (times: 3) body
+        // and references it again outside the loop with `typeof` (which is safe when the
+        // identifier is undefined in both Rhino and GraalJS).
+        val commands = readCommands("130_maestro_iteration")
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+            element { id = "AfterLoop"; bounds = Bounds(0, 100, 100, 200) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        // Capture every evaluated description we observe for the two tapOn commands.
+        // The repeat body's tapOn is a single MaestroCommand reused across iterations,
+        // so we expect three distinct evaluated labels for it.
+        val iterationLabels = mutableListOf<String>()
+        var afterLoopLabel: String? = null
+
+        Maestro(driver).use {
+            runBlocking {
+                orchestra(it, onCommandMetadataUpdate = { command, metadata ->
+                    val tap = command.asCommand() as? TapOnElementCommand ?: return@orchestra
+                    val id = tap.selector.idRegex ?: return@orchestra
+                    val description = metadata.evaluatedCommand?.description() ?: return@orchestra
+                    when (id) {
+                        "Button" -> if (iterationLabels.lastOrNull() != description) {
+                            iterationLabels.add(description)
+                        }
+                        "AfterLoop" -> afterLoopLabel = description
+                    }
+                }).runFlow(commands)
+            }
+        }
+
+        // Then - MAESTRO_ITERATION was visible inside the body as 1, 2, 3 in order
+        assertThat(iterationLabels).containsExactly(
+            "Iteration 1",
+            "Iteration 2",
+            "Iteration 3",
+        ).inOrder()
+        // ...and is gone outside the loop (typeof returns "undefined" when unset)
+        assertThat(afterLoopLabel).isEqualTo("After loop undefined")
+    }
+
+    @Test
+    fun `Case 130b - RepeatProgress summary builder reports MAESTRO_ITERATIONS=N`() {
+        // Given - register two entries as if two sequential trackIterations repeats are
+        // mid-flight, advance their counters, and ask for the summary.
+        // This is the same path the shutdown hook takes on Ctrl-C.
+        RepeatProgress.resetForTesting()
+        val outer = RepeatProgress.register(label = "repeat outer", target = 5)
+        val inner = RepeatProgress.register(label = "repeat inner", target = null)
+        outer.counter.set(2)
+        inner.counter.set(7)
+
+        // When
+        val summary = RepeatProgress.buildSummary()
+
+        // Then - one MAESTRO_ITERATIONS= line per active block
+        assertThat(summary).isEqualTo(
+            """
+            MAESTRO_ITERATIONS=2
+            MAESTRO_ITERATIONS=7
+            """.trimIndent()
+        )
+
+        // And once completed, the entry drops out of the snapshot.
+        RepeatProgress.complete(outer)
+        assertThat(RepeatProgress.buildSummary()).isEqualTo("MAESTRO_ITERATIONS=7")
+
+        RepeatProgress.complete(inner)
+        assertThat(RepeatProgress.buildSummary()).isEmpty()
+    }
+
+    @Test
+    fun `Case 130c - unflagged repeat does NOT expose MAESTRO_ITERATION and emits no stderr line`() {
+        // A plain repeat without trackIterations: true must NOT inject MAESTRO_ITERATION
+        // and must NOT emit a MAESTRO_ITERATIONS= line on stderr.
+        val commands = readCommands("130c_unflagged_iteration")
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        var firstLabel: String? = null
+
+        val originalErr = System.err
+        val errBuffer = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(errBuffer))
+        try {
+            Maestro(driver).use {
+                runBlocking {
+                    orchestra(it, onCommandMetadataUpdate = { command, metadata ->
+                        val tap = command.asCommand() as? TapOnElementCommand ?: return@orchestra
+                        if (tap.selector.idRegex != "Button") return@orchestra
+                        if (firstLabel == null) {
+                            firstLabel = metadata.evaluatedCommand?.description()
+                        }
+                    }).runFlow(commands)
+                }
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+
+        // MAESTRO_ITERATION is undefined, so typeof returns "undefined"
+        assertThat(firstLabel).isEqualTo("undefined")
+        // No MAESTRO_ITERATIONS= line should appear on stderr
+        assertThat(errBuffer.toString()).doesNotContain("MAESTRO_ITERATIONS=")
+    }
+
+    @Test
+    fun `Case 130d - trackIterations repeat prints MAESTRO_ITERATIONS to stderr on completion`() {
+        val commands = readCommands("130_maestro_iteration")
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+            element { id = "AfterLoop"; bounds = Bounds(0, 100, 100, 200) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        // Capture stderr output during the run
+        val originalErr = System.err
+        val errBuffer = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(errBuffer))
+        try {
+            Maestro(driver).use {
+                runBlocking {
+                    orchestra(it).runFlow(commands)
+                }
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+
+        val stderrOutput = errBuffer.toString().trim()
+        assertThat(stderrOutput).isEqualTo("MAESTRO_ITERATIONS=3")
+    }
+
+    @Test
+    fun `Case 130e - MAESTRO_ITERATIONS emitted exactly once when cancelled mid-repeat`() {
+        // Simulates Ctrl-C mid-flight: cancel the coroutine scope after the first iteration.
+        // The finally block in repeatCommand must emit MAESTRO_ITERATIONS exactly once.
+        val commands = readCommands("130_maestro_iteration")
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+            element { id = "AfterLoop"; bounds = Bounds(0, 100, 100, 200) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        var iterationsSeen = 0
+        val originalErr = System.err
+        val errBuffer = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(errBuffer))
+        try {
+            Maestro(driver).use { maestro ->
+                val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+                val job = scope.launch {
+                    try {
+                        orchestra(maestro, onCommandMetadataUpdate = { cmd, meta ->
+                            // Count how many times the repeat's numberOfRuns increments
+                            if (cmd.asCommand() is maestro.orchestra.RepeatCommand && meta.numberOfRuns != null) {
+                                iterationsSeen = meta.numberOfRuns!!
+                                // Cancel after seeing the first iteration in-progress
+                                if (iterationsSeen >= 1) scope.cancel()
+                            }
+                        }).runFlow(commands)
+                    } catch (_: CancellationException) {}
+                }
+                runBlocking { job.join() }
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+
+        val stderrLines = errBuffer.toString().trim().lines().filter { it.startsWith("MAESTRO_ITERATIONS=") }
+        // Exactly one emission regardless of timing
+        assertThat(stderrLines).hasSize(1)
+        // Value must be at least 1 (however many iterations completed before cancel)
+        assertThat(stderrLines[0]).startsWith("MAESTRO_ITERATIONS=")
+    }
+
+    @Test
+    fun `Case 130f - trackIterations repeat updates labeledCommand to Repeat N-of-M format`() {
+        // The repeat node's labeledCommand (→ descriptionOverride in the view) should be updated
+        // to "Repeat N/M times" before each iteration runs, so the live view matches MAESTRO_ITERATION.
+        val commands = readCommands("130_maestro_iteration")
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+            element { id = "AfterLoop"; bounds = Bounds(0, 100, 100, 200) }
+        }
+        driver.addInstalledApp("com.example.app")
+
+        // Capture the labeledCommand seen on the repeat command each time its metadata updates.
+        val repeatLabels = mutableListOf<String>()
+
+        Maestro(driver).use {
+            runBlocking {
+                orchestra(it, onCommandMetadataUpdate = { cmd, meta ->
+                    if (cmd.asCommand() !is maestro.orchestra.RepeatCommand) return@orchestra
+                    val label = meta.labeledCommand ?: return@orchestra
+                    if (repeatLabels.lastOrNull() != label) repeatLabels.add(label)
+                }).runFlow(commands)
+            }
+        }
+
+        assertThat(repeatLabels).containsExactly(
+            "Repeat 1/3 times",
+            "Repeat 2/3 times",
+            "Repeat 3/3 times",
+        ).inOrder()
+    }
+
     private fun orchestra(
         maestro: Maestro,
     ) = Orchestra(

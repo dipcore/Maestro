@@ -64,6 +64,67 @@ internal class CommandDescriptionTest {
     }
 
     @Test
+    fun `label is evaluated through script engine`() {
+        val jsEngine = RhinoJsEngine(platform = "ios")
+        jsEngine.putEnv("PIN", "1234")
+        jsEngine.putEnv("username", "Alice")
+
+        val tap = TapOnElementCommand(
+            selector = ElementSelector(textRegex = "ignore"),
+            label = "Enter PIN digit \${PIN[0]} for \${username}",
+        )
+        val evaluated = tap.evaluateScripts(jsEngine)
+        assertThat(evaluated.label).isEqualTo("Enter PIN digit 1 for Alice")
+        assertThat(evaluated.description()).isEqualTo("Enter PIN digit 1 for Alice")
+
+        jsEngine.close()
+    }
+
+    @Test
+    fun `label without expressions is left unchanged`() {
+        val jsEngine = RhinoJsEngine(platform = "ios")
+
+        val tap = TapOnElementCommand(
+            selector = ElementSelector(textRegex = "ignore"),
+            label = "A plain label",
+        )
+        val evaluated = tap.evaluateScripts(jsEngine)
+        assertThat(evaluated.label).isEqualTo("A plain label")
+        assertThat(evaluated.description()).isEqualTo("A plain label")
+
+        jsEngine.close()
+    }
+
+    @Test
+    fun `label referencing undefined variable degrades gracefully`() {
+        val jsEngine = RhinoJsEngine(platform = "ios")
+
+        val tap = TapOnElementCommand(
+            selector = ElementSelector(textRegex = "ignore"),
+            label = "Value is \${notDefined}",
+        )
+        // Should not throw; the expression evaluates to a stringified undefined.
+        val evaluated = tap.evaluateScripts(jsEngine)
+        assertThat(evaluated.label).isNotNull()
+        assertThat(evaluated.description()).startsWith("Value is ")
+
+        jsEngine.close()
+    }
+
+    @Test
+    fun `label is evaluated for non-data class commands`() {
+        val jsEngine = RhinoJsEngine(platform = "ios")
+        jsEngine.putEnv("step", "back")
+
+        val back = BackPressCommand(label = "Go \${step}")
+        val evaluated = back.evaluateScripts(jsEngine)
+        assertThat(evaluated.label).isEqualTo("Go back")
+        assertThat(evaluated.description()).isEqualTo("Go back")
+
+        jsEngine.close()
+    }
+
+    @Test
     fun `description evaluates script variables`(
         @YamlFile("028_command_descriptions.yaml") commands: List<Command>
     ) {

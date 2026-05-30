@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Features:
+- `label` fields on every command now support `${...}` interpolation. Expressions are resolved against the same JS engine scope as other evaluated fields (env vars defined earlier in the flow and `runFlow` `env:` injections are in scope). Labels without `${...}` are unchanged, and labels referencing undefined variables degrade gracefully instead of throwing.
+- Runner now shows interpolated labels for upcoming steps when their variables are in scope; expressions referencing values not yet computed remain as the raw template until they resolve.
+- Test progress now repaints in place instead of clearing the terminal. The CLI no longer wipes scrollback at start, and each repaint moves the cursor up over the previous frame and erases to end of screen — so prior terminal contents are preserved and stale trailing characters from shrinking labels (e.g. interpolated `${...}` resolving to a shorter value) are wiped.
+- Terminal cursor is restored when a test run is interrupted (Ctrl+C / SIGTERM), not just on normal completion.
+- `repeat` supports an opt-in `trackIterations: true` flag. When set, the 1-based current iteration is exposed as `${MAESTRO_ITERATION}` inside the loop body (cleared after the loop exits; nested flagged repeats follow innermost-wins). The runner node updates live as `Repeat N/M times` (matching `${MAESTRO_ITERATION}` exactly — same value, same timing). On every exit path — normal pass, failure, or Ctrl-C — exactly one `MAESTRO_ITERATIONS=<n>` line is emitted on **stderr** (a per-entry `AtomicBoolean` prevents the normal `finally` path and the JVM shutdown hook from racing to double-emit), so the parent process can capture the completed count with: `iters=$(maestro test ... 2>&1 1>/dev/tty | sed -n 's/^MAESTRO_ITERATIONS=//p' | tail -1)`. Unflagged `repeat` blocks are unchanged; referencing `${MAESTRO_ITERATION}` outside a flagged loop degrades gracefully (undefined).
+
 ## 1.41.0
 Fix:
 - Resolved an issue where view hierarchy was incorrectly returned on full-screen apps or larger devices (e.g., iPhone Pro models, iOS 18). This affected selector matching for taps and assertions.

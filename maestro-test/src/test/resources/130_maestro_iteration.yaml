@@ -1,0 +1,12 @@
+appId: com.example.app
+---
+- repeat:
+    times: 3
+    trackIterations: true
+    commands:
+      - tapOn:
+          id: "Button"
+          label: "Iteration ${MAESTRO_ITERATION}"
+- tapOn:
+    id: "AfterLoop"
+    label: "After loop ${typeof MAESTRO_ITERATION}"

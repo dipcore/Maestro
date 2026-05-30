@@ -641,6 +641,7 @@ data class YamlFluentCommand(
                 .flatMap { it.toCommands(flowPath, appId) },
             label = repeat.label,
             optional = repeat.optional,
+            trackIterations = repeat.trackIterations,
         )
     )
 

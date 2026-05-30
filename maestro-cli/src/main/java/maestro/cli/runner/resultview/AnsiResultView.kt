@@ -28,11 +28,15 @@ import maestro.orchestra.AssertWithAICommand
 import maestro.orchestra.ElementSelector
 import maestro.orchestra.LaunchAppCommand
 import maestro.orchestra.MaestroCommand
+import maestro.orchestra.RepeatCommand
 import maestro.orchestra.TapOnElementCommand
 import maestro.orchestra.TapOnPointV2Command
 import maestro.utils.Insight
 import maestro.utils.chunkStringByWordCount
 import org.fusesource.jansi.Ansi
+import org.fusesource.jansi.AnsiConsole
+import sun.misc.Signal
+import kotlin.system.exitProcess
 
 class AnsiResultView(
     private val prompt: String? = null,
@@ -44,10 +48,35 @@ class AnsiResultView(
 
     private val frames = mutableListOf<Frame>()
 
-    private var previousFrame: String? = null
+    // Number of physical terminal rows occupied by the last printed frame.
+    // Null means no frame has been printed yet.
+    private var previousFrameRows: Int? = null
+
+    // Whether we are currently running attached to an interactive terminal.
+    // When false, fall back to append-only output (no cursor control codes).
+    private val isInteractive: Boolean = System.console() != null
+
+    private var cursorHidden = false
+
+    // Set by the SIGINT handler so renderFrame stops emitting cursor-control codes
+    // after the user hit Ctrl+C — otherwise an in-flight repaint racing with the
+    // signal handler would re-hide the cursor we just restored.
+    @Volatile private var shuttingDown = false
 
     init {
-        println(Ansi.ansi().eraseScreen())
+        if (isInteractive) {
+            // Restore the cursor on every exit path. The shutdown hook covers normal exit
+            // and SIGTERM; the SIGINT handler below handles Ctrl+C synchronously so we
+            // beat any in-flight renderFrame to the last byte on the wire.
+            Runtime.getRuntime().addShutdownHook(Thread { showCursor() })
+            runCatching {
+                Signal.handle(Signal("INT")) {
+                    shuttingDown = true
+                    showCursor()
+                    exitProcess(130)
+                }
+            }
+        }
     }
 
     override fun setState(state: UiState) {
@@ -118,7 +147,7 @@ class AnsiResultView(
         render(statusSymbol)
         render(" ".repeat(2))
         render(
-            commandState.command.description()
+            commandState.displayedDescription()
                 .replace("(?<!\\\\)\\\$\\{.*}".toRegex()) { match ->
                     "@|cyan ${match.value}|@"
                 }
@@ -129,8 +158,13 @@ class AnsiResultView(
         } else if (commandState.status == CommandStatus.WARNED) {
             render(" (warned)")
         } else if (commandState.numberOfRuns != null) {
-            val timesWord = if (commandState.numberOfRuns == 1) "time" else "times"
-            render(" (completed ${commandState.numberOfRuns} $timesWord)")
+            val repeat = commandState.command.asCommand() as? RepeatCommand
+            if (repeat?.trackIterations != true) {
+                val timesWord = if (commandState.numberOfRuns == 1) "time" else "times"
+                render(" (completed ${commandState.numberOfRuns} $timesWord)")
+            }
+            // For trackIterations repeats the live "Repeat N/M times" label is in
+            // descriptionOverride (set via labeledCommand in metadata) — no extra suffix needed.
         }
 
         render("\n")
@@ -216,32 +250,79 @@ class AnsiResultView(
     }
 
     private fun renderFrame(block: Ansi.() -> Any) {
-        renderFrame(StringBuilder().apply {
-            val ansi = Ansi().cursor(0, 0)
+        // Build the rendered frame (with jansi `@|color ...|@` markup expanded into ANSI escapes).
+        val rendered = StringBuilder().apply {
+            val ansi = Ansi()
             ansi.block()
             append(ansi)
-        }.toString())
+        }.toString()
+
+        // For row counting, work from the visible text only — strip escapes so SGR colors
+        // don't inflate the perceived line width and break wrap math.
+        val rows = countPhysicalRows(stripAnsiEscapes(rendered))
+        renderFrame(rendered, rows)
     }
 
-    private fun renderFrame(frame: String) {
-        // Clear previous frame
-        previousFrame?.let { previousFrame ->
-            val lines = previousFrame.lines()
-            val height = lines.size
-            val width = lines.maxOf { it.length }
-            Ansi.ansi().let { ansi ->
-                ansi.cursor(0, 0)
-                repeat(height) {
-                    ansi.render(" ".repeat(width))
-                    ansi.render("\n")
-                }
-                ansi.cursor(0, 0)
-                println(ansi)
-            }
+    private fun renderFrame(frame: String, rows: Int) {
+        if (shuttingDown) return
+        if (!isInteractive) {
+            // Non-TTY: append-only. No cursor control codes — keeps CI logs clean.
+            print(frame)
+            frames.add(createFrame(frame))
+            previousFrameRows = rows
+            return
         }
+
+        if (!cursorHidden) {
+            // ESC[?25l — hide cursor while we own the bottom of the screen.
+            print("[?25l")
+            cursorHidden = true
+        }
+
+        val previous = previousFrameRows
+        if (previous != null && previous > 0) {
+            // Move cursor up to the start of the previous frame, then erase to end of screen.
+            // ESC[<N>A = cursor up N rows; ESC[0J = erase from cursor to end of screen.
+            print("[${previous}A[0J")
+        }
+
         print(frame)
+        System.out.flush()
         frames.add(createFrame(frame))
-        previousFrame = frame
+        previousFrameRows = rows
+    }
+
+    private fun countPhysicalRows(plain: String): Int {
+        // Each logical line (newline-delimited) wraps to ceil(visibleWidth / terminalWidth)
+        // physical rows. The last line counts only if it has any content.
+        val width = terminalWidth()
+        val lines = plain.split('\n')
+        var rows = 0
+        for ((index, line) in lines.withIndex()) {
+            val visibleWidth = visibleWidth(line)
+            val wrappedRows = if (visibleWidth == 0) {
+                // Blank lines still occupy one row, except a trailing empty segment
+                // produced by a final '\n' which leaves the cursor at column 0 of the next row.
+                if (index == lines.lastIndex) 0 else 1
+            } else {
+                (visibleWidth + width - 1) / width
+            }
+            rows += wrappedRows
+        }
+        return rows
+    }
+
+    private fun terminalWidth(): Int {
+        val w = runCatching { AnsiConsole.getTerminalWidth() }.getOrDefault(0)
+        return if (w > 0) w else DEFAULT_TERMINAL_WIDTH
+    }
+
+    private fun showCursor() {
+        // ESC[?25h — restore cursor visibility unconditionally on every exit path.
+        // Printing it when the cursor is already visible is a no-op, so we don't
+        // need to track whether we ever hid it.
+        runCatching { System.out.print("[?25h"); System.out.flush() }
+        cursorHidden = false
     }
 
     private fun createFrame(frame: String): Frame {
@@ -271,7 +352,48 @@ class AnsiResultView(
         }
     }
 
+    private fun visibleWidth(line: String): Int {
+        // Approximate display width: most codepoints count as 1, common wide ranges
+        // (CJK, emoji, symbols-and-pictographs) count as 2. Good enough for wrap math.
+        var width = 0
+        var i = 0
+        while (i < line.length) {
+            val cp = line.codePointAt(i)
+            width += if (isWideCodePoint(cp)) 2 else 1
+            i += Character.charCount(cp)
+        }
+        return width
+    }
+
+    private fun isWideCodePoint(cp: Int): Boolean {
+        return (cp in 0x1100..0x115F) ||
+                (cp in 0x2E80..0x303E) ||
+                (cp in 0x3041..0x33FF) ||
+                (cp in 0x3400..0x4DBF) ||
+                (cp in 0x4E00..0x9FFF) ||
+                (cp in 0xA000..0xA4CF) ||
+                (cp in 0xAC00..0xD7A3) ||
+                (cp in 0xF900..0xFAFF) ||
+                (cp in 0xFE30..0xFE4F) ||
+                (cp in 0xFF00..0xFF60) ||
+                (cp in 0xFFE0..0xFFE6) ||
+                (cp in 0x1F300..0x1F64F) ||
+                (cp in 0x1F680..0x1F6FF) ||
+                (cp in 0x1F900..0x1F9FF) ||
+                (cp in 0x20000..0x2FFFD) ||
+                (cp in 0x30000..0x3FFFD)
+    }
+
+    private fun stripAnsiEscapes(s: String): String = ANSI_ESCAPE_REGEX.replace(s, "")
+
     data class Frame(val timestamp: Long, val content: String)
+
+    companion object {
+        private const val DEFAULT_TERMINAL_WIDTH = 80
+
+        // Matches CSI sequences (ESC [ ... final-byte) and standalone ESC codes used by jansi.
+        private val ANSI_ESCAPE_REGEX = Regex("\\[[0-?]*[ -/]*[@-~]")
+    }
 }
 
 // Helper launcher to play around with presentation

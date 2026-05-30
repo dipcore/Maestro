@@ -1,0 +1,8 @@
+appId: com.example.app
+---
+- repeat:
+    times: 2
+    commands:
+      - tapOn:
+          id: "Button"
+          label: "${typeof MAESTRO_ITERATION}"

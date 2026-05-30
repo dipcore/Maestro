@@ -30,5 +30,9 @@ data class CommandState(
     val numberOfRuns: Int? = null,
     val subCommands: List<CommandState>? = null,
     val logMessages: List<String> = emptyList(),
-    val insight: Insight = Insight("", Insight.Level.NONE)
-)
+    val insight: Insight = Insight("", Insight.Level.NONE),
+    /** Pre-evaluated description used when the command's label has been interpolated ahead of execution. */
+    val descriptionOverride: String? = null,
+) {
+    fun displayedDescription(): String = descriptionOverride ?: command.description()
+}
