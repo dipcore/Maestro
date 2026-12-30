@@ -45,6 +45,11 @@ class GraalJsEngine(
 
     private var platform = platform
 
+    // One context shared by all label evaluations, as contexts are only released on close.
+    private var labelContext: Context? = null
+    private var labelEvaluator: Value? = null
+    private val labelEnvKeys = HashSet<String>()
+
     override fun close() {
         openContexts.forEach { it.close() }
     }
@@ -61,6 +66,9 @@ class GraalJsEngine(
         this.envBinding[key] = value
     }
 
+    // GraalJS binds values directly, so they are always verbatim.
+    override fun putEnvVerbatim(key: String, value: String) = putEnv(key, value)
+
     override fun setCopiedText(text: String?) {
         this.maestroBinding["copiedText"] = text
     }
@@ -74,6 +82,24 @@ class GraalJsEngine(
         envBinding.putAll(env)
         val source = Source.newBuilder("js", script, sourceName).build()
         return createContext().eval(source)
+    }
+
+    override fun evaluateLabelScript(script: String): String? {
+        val context = labelContext ?: createContext().also {
+            labelContext = it
+            // Strict mode eval keeps the script's declarations local to each call.
+            labelEvaluator = it.eval("js", "(function() { return eval(arguments[0]) })")
+        }
+        val bindings = context.getBindings("js")
+        labelEnvKeys.filterNot(envBinding::containsKey).forEach { bindings.removeMember(it) }
+        labelEnvKeys.clear()
+        envBinding.forEach { (key, value) ->
+            bindings.putMember(key, value)
+            labelEnvKeys.add(key)
+        }
+
+        val result = labelEvaluator!!.execute(script)
+        return if (result.isNull) null else result.toString()
     }
 
     private fun createContext(): Context {

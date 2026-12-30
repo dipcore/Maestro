@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Undefined
 import kotlin.time.Duration.Companion.minutes
 
 class RhinoJsEngine(
@@ -86,6 +87,10 @@ class RhinoJsEngine(
         evaluateScript("var $key = '$cleanValue'")
     }
 
+    override fun putEnvVerbatim(key: String, value: String) {
+        evaluateScript("var $key = '${Js.escapeJsString(value)}'")
+    }
+
     override fun evaluateScript(
         script: String,
         env: Map<String, String>,
@@ -116,6 +121,11 @@ class RhinoJsEngine(
             1,
             null
         )
+    }
+
+    override fun evaluateLabelScript(script: String): String? {
+        val result = evaluateScript(script, runInSubScope = true)
+        return if (result == null || Undefined.isUndefined(result)) null else result.toString()
     }
 
     override fun enterEnvScope() {

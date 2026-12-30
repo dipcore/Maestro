@@ -79,6 +79,12 @@ class Maestro(
         driver.killApp(appId)
     }
 
+    fun reboot(appId: String, timeoutMs: Long) {
+        LOGGER.info("Rebooting device and waiting for $appId to resume")
+
+        driver.reboot(appId, timeoutMs)
+    }
+
     fun clearAppState(appId: String) {
         LOGGER.info("Clearing app state $appId")
 

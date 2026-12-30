@@ -219,7 +219,8 @@ object MaestroCommandRunner {
                         ?.subCommands()
                         ?.let { toCommandStates(it, commandStatuses, commandMetadata) },
                     logMessages = commandMetadata[command]?.logMessages ?: emptyList(),
-                    insight = commandMetadata[command]?.insight ?: Insight("", Insight.Level.NONE)
+                    insight = commandMetadata[command]?.insight ?: Insight("", Insight.Level.NONE),
+                    descriptionOverride = commandMetadata[command]?.labeledCommand,
                 )
             }
     }

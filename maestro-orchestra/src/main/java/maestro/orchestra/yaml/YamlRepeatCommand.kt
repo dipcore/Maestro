@@ -6,4 +6,5 @@ data class YamlRepeatCommand(
     val commands: List<YamlFluentCommand>,
     val label: String? = null,
     val optional: Boolean = false,
+    val trackIterations: Boolean = false,
 )

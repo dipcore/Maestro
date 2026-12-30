@@ -83,7 +83,7 @@ class PlainTextResultView: ResultView {
         if (command.subCommands != null) {
 
             if (shouldPrintStep()) {
-                println("  ".repeat(indent) + "${c?.description()}...")
+                println("  ".repeat(indent) + "${command.displayedDescription()}...")
             }
 
             if (command.subOnStartCommands != null) {
@@ -103,7 +103,7 @@ class PlainTextResultView: ResultView {
             }
 
             if (shouldPrintStep()) {
-                println("  ".repeat(indent) + "${c?.description()}... " + status(command.status))
+                println("  ".repeat(indent) + "${command.displayedDescription()}... " + status(command.status))
             }
         } else {
             when (command.status) {
@@ -113,7 +113,7 @@ class PlainTextResultView: ResultView {
 
                 CommandStatus.RUNNING -> {
                     if (shouldPrintStep()) {
-                        print("  ".repeat(indent) + "${c?.description()}...")
+                        print("  ".repeat(indent) + "${command.displayedDescription()}...")
                     }
                 }
 

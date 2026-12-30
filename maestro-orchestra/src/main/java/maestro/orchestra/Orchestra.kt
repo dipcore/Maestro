@@ -19,9 +19,7 @@
 
 package maestro.orchestra
 
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.runBlocking
 import maestro.Driver
 import maestro.ElementFilter
 import maestro.Filters
@@ -31,11 +29,7 @@ import maestro.Maestro
 import maestro.MaestroException
 import maestro.ScreenRecording
 import maestro.ViewHierarchy
-import maestro.ai.AI
-import maestro.ai.AI.Companion.AI_KEY_ENV_VAR
-import maestro.ai.anthropic.Claude
 import maestro.ai.cloud.Defect
-import maestro.ai.openai.OpenAI
 import maestro.ai.CloudAIPredictionEngine
 import maestro.ai.AIPredictionEngine
 import maestro.js.GraalJsEngine
@@ -46,6 +40,7 @@ import maestro.orchestra.filter.FilterWithDescription
 import maestro.orchestra.filter.TraitFilters
 import maestro.orchestra.geo.Traveller
 import maestro.orchestra.util.Env.evaluateScripts
+import maestro.orchestra.util.Env.evaluateScriptsLenient
 import maestro.orchestra.yaml.YamlCommandReader
 import maestro.toSwipeDirection
 import maestro.utils.Insight
@@ -53,6 +48,7 @@ import maestro.utils.Insights
 import maestro.utils.MaestroTimer
 import maestro.utils.NoopInsights
 import maestro.utils.StringUtils.toRegexSafe
+import maestro.utils.CommandLine
 import okhttp3.OkHttpClient
 import okio.Buffer
 import okio.Sink
@@ -62,6 +58,8 @@ import org.slf4j.LoggerFactory
 import java.io.File
 import java.lang.Long.max
 import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlin.coroutines.coroutineContext
 
 // TODO(bartkepacia): Use this in onCommandGeneratedOutput.
@@ -144,10 +142,15 @@ class Orchestra(
 
     private var screenRecording: ScreenRecording? = null
 
-    private val rawCommandToMetadata = mutableMapOf<MaestroCommand, CommandMetadata>()
+    // Keyed by identity: equal steps are still distinct steps.
+    private val rawCommandToMetadata = IdentityHashMap<MaestroCommand, CommandMetadata>()
+
+    // Steps that started, whose labels are therefore final until the step is reset.
+    private val startedCommands: MutableSet<MaestroCommand> = Collections.newSetFromMap(IdentityHashMap())
 
     suspend fun runFlow(commands: List<MaestroCommand>): Boolean {
         timeMsOfLastInteraction = System.currentTimeMillis()
+        startedCommands.clear()
 
         val config = YamlCommandReader.getConfig(commands)
 
@@ -159,6 +162,8 @@ class Orchestra(
         executeDefineVariablesCommands(commands, config)
         // filter out DefineVariablesCommand to not execute it twice
         val filteredCommands = commands.filter { it.asCommand() !is DefineVariablesCommand }
+
+        preEvaluateLabels(filteredCommands)
 
         var flowSuccess = false
         var exception: Throwable? = null
@@ -224,6 +229,7 @@ class Orchestra(
                 // Check for pause before executing each command
                 flowController.waitIfPaused()
 
+                startedCommands.add(command)
                 onCommandStart(index, command)
 
                 jsEngine.onLogMessage { msg ->
@@ -233,12 +239,22 @@ class Orchestra(
                         metadata.copy(logMessages = metadata.logMessages + msg)
                     )
                     logger.info("JsConsole: $msg")
+                    // Machine-readable markers (NAME=value, e.g. BUG_COUNT=4/50) logged from flow JS
+                    // are echoed to stderr so wrapper scripts can grep them from the process output,
+                    // same channel as RepeatProgress's MAESTRO_ITERATIONS=<n>.
+                    if (JS_MARKER_REGEX.matches(msg)) {
+                        System.err.println(msg)
+                    }
                 }
 
                 val evaluatedCommand = command.evaluateScripts(jsEngine)
+                val rawLabel = command.asCommand()?.label
+                val resolvedLabel = evaluatedCommand.asCommand()?.label
                 val metadata = getMetadata(command)
                     .copy(
                         evaluatedCommand = evaluatedCommand,
+                        // Only carry a label override forward for labels that were templated.
+                        labeledCommand = if (rawLabel?.contains("\${") == true) resolvedLabel else null,
                     )
                 updateMetadata(command, metadata)
 
@@ -254,7 +270,7 @@ class Orchestra(
 
                 try {
                     try {
-                        executeCommand(evaluatedCommand, config)
+                        executeCommand(evaluatedCommand, config, rawCommand = command)
                         onCommandComplete(index, command)
                     } catch (e: MaestroException) {
                         val isOptional =
@@ -281,6 +297,11 @@ class Orchestra(
                 } finally {
                     insights.unregisterListener(callback)
                 }
+
+                // A command may have introduced new variables (outputVariable, scripts,
+                // nested DefineVariables). Re-resolve labels on still-pending steps so
+                // they reflect the freshly-available scope.
+                preEvaluateLabels(commands)
             }
         return true
     }
@@ -309,7 +330,11 @@ class Orchestra(
     /**
      * Returns true if the command mutated device state (i.e. interacted with the device), false otherwise.
      */
-    private suspend fun executeCommand(maestroCommand: MaestroCommand, config: MaestroConfig?): Boolean {
+    private suspend fun executeCommand(
+        maestroCommand: MaestroCommand,
+        config: MaestroConfig?,
+        rawCommand: MaestroCommand = maestroCommand,
+    ): Boolean {
         val command = maestroCommand.asCommand()
 
         if (!coroutineContext.isActive) {
@@ -339,9 +364,9 @@ class Orchestra(
             is SwipeCommand -> swipeCommand(command)
             is AssertCommand -> assertCommand(command)
             is AssertConditionCommand -> assertConditionCommand(command)
-            is AssertNoDefectsWithAICommand -> assertNoDefectsWithAICommand(command, maestroCommand)
-            is AssertWithAICommand -> assertWithAICommand(command, maestroCommand)
-            is ExtractTextWithAICommand -> extractTextWithAICommand(command, maestroCommand)
+            is AssertNoDefectsWithAICommand -> assertNoDefectsWithAICommand(command, rawCommand)
+            is AssertWithAICommand -> assertWithAICommand(command, rawCommand)
+            is ExtractTextWithAICommand -> extractTextWithAICommand(command, rawCommand)
             is InputTextCommand -> inputTextCommand(command)
             is InputRandomCommand -> inputTextRandomCommand(command)
             is LaunchAppCommand -> launchAppCommand(command)
@@ -350,15 +375,17 @@ class Orchestra(
             is EraseTextCommand -> eraseTextCommand(command)
             is TakeScreenshotCommand -> takeScreenshotCommand(command)
             is StopAppCommand -> stopAppCommand(command)
+            is RebootCommand -> rebootCommand(command)
             is KillAppCommand -> killAppCommand(command)
             is ClearStateCommand -> clearAppStateCommand(command)
             is ClearKeychainCommand -> clearKeychainCommand()
             is RunFlowCommand -> runFlowCommand(command, config)
             is SetLocationCommand -> setLocationCommand(command)
             is SetOrientationCommand -> setOrientationCommand(command)
-            is RepeatCommand -> repeatCommand(command, maestroCommand, config)
+            is RepeatCommand -> repeatCommand(command, rawCommand, config)
             is DefineVariablesCommand -> defineVariablesCommand(command)
             is RunScriptCommand -> runScriptCommand(command)
+            is RunShellCommand -> runShellCommand(command)
             is EvalScriptCommand -> evalScriptCommand(command)
             is ApplyConfigurationCommand -> false
             is WaitForAnimationToEndCommand -> waitForAnimationToEndCommand(command)
@@ -548,6 +575,42 @@ class Orchestra(
         }
     }
 
+    fun runShellCommand(command: RunShellCommand): Boolean {
+        if (!evaluateCondition(command.condition, commandOptional = command.optional)) {
+            throw CommandSkipped
+        }
+
+        val result = try {
+            CommandLine.runCommand(
+                command = command.command,
+                workingDirectory = command.workingDirectory,
+                environment = command.env,
+                timeout = command.timeout
+            )
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            throw MaestroException.CommandLineException(
+                "Failed to execute shell command '${command.command}' with error: ${e.message}",
+                e
+            )
+        }
+
+        // Stored before the exit code check, so that optional failures still expose their output.
+        jsEngine.putEnvVerbatim(
+            command.outputVariable ?: "COMMAND_LINE_OUTPUT",
+            CommandLine.normalizeCommandLineOutput(result.stdout)
+        )
+
+        if (result.exitCode != 0) {
+            throw MaestroException.CommandLineException(
+                "Shell command '${command.command}' failed with exit code ${result.exitCode}: ${result.stderr}"
+            )
+        }
+
+        return true
+    }
+
     private fun waitForAnimationToEndCommand(command: WaitForAnimationToEndCommand): Boolean {
         maestro.waitForAnimationToEnd(command.timeout)
 
@@ -585,6 +648,12 @@ class Orchestra(
 
     private fun stopAppCommand(command: StopAppCommand): Boolean {
         maestro.stopApp(command.appId)
+
+        return true
+    }
+
+    private fun rebootCommand(command: RebootCommand): Boolean {
+        maestro.reboot(command.appId, command.timeoutMs)
 
         return true
     }
@@ -685,7 +754,8 @@ class Orchestra(
     }
 
     private suspend fun repeatCommand(command: RepeatCommand, maestroCommand: MaestroCommand, config: MaestroConfig?): Boolean {
-        val maxRuns = command.times?.toDoubleOrNull()?.toInt() ?: Int.MAX_VALUE
+        val explicitTimes = command.times?.toDoubleOrNull()?.toInt()
+        val maxRuns = explicitTimes ?: Int.MAX_VALUE
 
         var counter = 0
         var metadata = getMetadata(maestroCommand)
@@ -701,19 +771,56 @@ class Orchestra(
                 ?.let { evaluateCondition(it, commandOptional = command.optional) } != false
         }
 
-        while (checkCondition() && counter < maxRuns) {
-            if (counter > 0) {
-                command.commands.forEach { resetCommand(it) }
-            }
-
-            val mutated = runSubFlow(command.commands, config, null)
-            mutatiing = mutatiing || mutated
-            counter++
-
-            metadata = metadata.copy(
-                numberOfRuns = counter,
+        val progress = if (command.trackIterations) {
+            RepeatProgress.register(
+                label = maestroCommand.asCommand()?.description() ?: "repeat",
+                target = explicitTimes,
             )
-            updateMetadata(maestroCommand, metadata)
+        } else null
+
+        try {
+            while (checkCondition() && counter < maxRuns) {
+                if (counter > 0) {
+                    command.commands.forEach { resetCommand(it) }
+                }
+
+                val iteration = counter + 1
+                val extraEnv = if (command.trackIterations) {
+                    mapOf("MAESTRO_ITERATION" to iteration.toString())
+                } else emptyMap()
+
+                // Update the live view to show the in-progress iteration before the subflow runs,
+                // so the runner node and ${MAESTRO_ITERATION} always show the same 1-based value.
+                if (progress != null) {
+                    val count = if (explicitTimes != null) "$iteration/$explicitTimes" else "$iteration"
+                    val liveLabel = command.label?.let { "$it ($count)" } ?: "Repeat $count times"
+                    metadata = metadata.copy(numberOfRuns = iteration, labeledCommand = liveLabel)
+                    updateMetadata(maestroCommand, metadata)
+                }
+
+                val mutated = runSubFlow(
+                    commands = command.commands,
+                    config = config,
+                    subflowConfig = null,
+                    extraEnv = extraEnv,
+                )
+                mutatiing = mutatiing || mutated
+                counter++
+
+                // A cancelled iteration only skipped its remaining steps, so it did not complete.
+                if (coroutineContext.isActive) {
+                    progress?.counter?.set(counter.toLong())
+                }
+
+                if (progress == null) {
+                    metadata = metadata.copy(numberOfRuns = counter)
+                    updateMetadata(maestroCommand, metadata)
+                }
+            }
+        } finally {
+            if (progress != null) {
+                RepeatProgress.reportAndComplete(progress)
+            }
         }
 
         if (counter == 0) {
@@ -731,6 +838,7 @@ class Orchestra(
             try {
                 return runSubFlow(command.commands, config, command.config)
             } catch (exception: Throwable) {
+                if (exception is InterruptedException) throw exception
                 if (attempt == maxRetries) {
                     logger.error("Max retries ($maxRetries) reached. Commands failed.", exception)
                     throw exception
@@ -752,11 +860,31 @@ class Orchestra(
         onCommandMetadataUpdate(rawCommand, metadata)
     }
 
+    /**
+     * Resolves `${...}` labels of steps that have not started yet, including nested ones, as far as
+     * the current JS scope allows. Runs repeatedly, so label expressions should be side-effect free.
+     */
+    private fun preEvaluateLabels(commands: List<MaestroCommand>) {
+        for (rawCommand in commands) {
+            val command = rawCommand.asCommand() ?: continue
+            val rawLabel = command.label
+            if (rawCommand !in startedCommands && rawLabel != null && rawLabel.contains("\${")) {
+                val resolved = rawLabel.evaluateScriptsLenient(jsEngine)
+                val current = getMetadata(rawCommand)
+                if (current.labeledCommand != resolved) {
+                    updateMetadata(rawCommand, current.copy(labeledCommand = resolved))
+                }
+            }
+            (command as? CompositeCommand)?.let { preEvaluateLabels(it.subCommands()) }
+        }
+    }
+
     private fun getMetadata(rawCommand: MaestroCommand) = rawCommandToMetadata.getOrPut(rawCommand) {
         CommandMetadata()
     }
 
     private fun resetCommand(command: MaestroCommand) {
+        startedCommands.remove(command)
         onCommandReset(command)
 
         (command.asCommand() as? CompositeCommand)?.let {
@@ -858,18 +986,22 @@ class Orchestra(
         return try {
             commands
                 .mapIndexed { index, command ->
+                    startedCommands.add(command)
                     onCommandStart(index, command)
 
                     val evaluatedCommand = command.evaluateScripts(jsEngine)
+                    val rawLabel = command.asCommand()?.label
+                    val resolvedLabel = evaluatedCommand.asCommand()?.label
                     val metadata = getMetadata(command)
                         .copy(
                             evaluatedCommand = evaluatedCommand,
+                            labeledCommand = if (rawLabel?.contains("\${") == true) resolvedLabel else null,
                         )
                     updateMetadata(command, metadata)
 
                     return@mapIndexed try {
                         try {
-                            executeCommand(evaluatedCommand, config)
+                            executeCommand(evaluatedCommand, config, rawCommand = command)
                                 .also {
                                     onCommandComplete(index, command)
                                 }
@@ -898,6 +1030,8 @@ class Orchestra(
                                 false
                             }
                         }
+                    }.also {
+                        preEvaluateLabels(commands)
                     }
                 }
                 .any { it }
@@ -910,13 +1044,21 @@ class Orchestra(
         commands: List<MaestroCommand>,
         config: MaestroConfig?,
         subflowConfig: MaestroConfig?,
+        extraEnv: Map<String, String> = emptyMap(),
     ): Boolean {
         // Enter environment scope to isolate environment variables for this subflow
         jsEngine.enterEnvScope()
         return try {
+            // Inject extra env vars (e.g. MAESTRO_ITERATION) into this scope first, so they
+            // are visible to DefineVariablesCommand bodies and to evaluated commands below.
+            // Because they live inside the env scope, they are cleared by leaveEnvScope() at
+            // the end of this sub-flow — no manual restoration needed.
+            extraEnv.forEach { (k, v) -> jsEngine.putEnv(k, v) }
             executeDefineVariablesCommands(commands, config)
             // filter out DefineVariablesCommand to not execute it twice
             val filteredCommands = commands.filter { it.asCommand() !is DefineVariablesCommand }
+
+            preEvaluateLabels(filteredCommands)
 
             var flowSuccess = false
             val onCompleteSuccess: Boolean
@@ -1464,6 +1606,11 @@ class Orchestra(
 
         private const val MAX_ERASE_CHARACTERS = 50
         private const val MAX_RETRIES_ALLOWED = 3
+
+        // console.log lines shaped like NAME=value (uppercase name) are treated as machine-readable
+        // markers and mirrored to stderr for wrapper scripts (see onLogMessage handler).
+        private val JS_MARKER_REGEX = Regex("^[A-Z][A-Z0-9_]*=\\S.*")
+
         private val logger = LoggerFactory.getLogger(Orchestra::class.java)
     }
 

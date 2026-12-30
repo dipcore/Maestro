@@ -51,10 +51,12 @@ import maestro.orchestra.MaestroConfig
 import maestro.orchestra.OpenLinkCommand
 import maestro.orchestra.PasteTextCommand
 import maestro.orchestra.PressKeyCommand
+import maestro.orchestra.RebootCommand
 import maestro.orchestra.RepeatCommand
 import maestro.orchestra.RetryCommand
 import maestro.orchestra.RunFlowCommand
 import maestro.orchestra.RunScriptCommand
+import maestro.orchestra.RunShellCommand
 import maestro.orchestra.ScrollCommand
 import maestro.orchestra.ScrollUntilVisibleCommand
 import maestro.orchestra.SetAirplaneModeCommand
@@ -116,6 +118,7 @@ data class YamlFluentCommand(
     val extendedWaitUntil: YamlExtendedWaitUntil? = null,
     val stopApp: YamlStopApp? = null,
     val killApp: YamlKillApp? = null,
+    val reboot: YamlReboot? = null,
     val clearState: YamlClearState? = null,
     val runFlow: YamlRunFlow? = null,
     val setLocation: YamlSetLocation? = null,
@@ -123,6 +126,7 @@ data class YamlFluentCommand(
     val repeat: YamlRepeatCommand? = null,
     val copyTextFrom: YamlElementSelectorUnion? = null,
     val runScript: YamlRunScript? = null,
+    val runShellCommand: YamlRunShellCommand? = null,
     val waitForAnimationToEnd: YamlWaitForAnimationToEndCommand? = null,
     val evalScript: YamlEvalScript? = null,
     val scrollUntilVisible: YamlScrollUntilVisible? = null,
@@ -369,6 +373,17 @@ data class YamlFluentCommand(
                 )
             )
 
+            reboot != null -> listOf(
+                MaestroCommand(
+                    RebootCommand(
+                        appId = reboot.appId ?: appId,
+                        timeoutMs = reboot.timeout ?: RebootCommand.REBOOT_DEFAULT_TIMEOUT_MS,
+                        label = reboot.label,
+                        optional = reboot.optional,
+                    )
+                )
+            )
+
             clearState != null -> listOf(
                 MaestroCommand(
                     ClearStateCommand(
@@ -420,6 +435,21 @@ data class YamlFluentCommand(
                         condition = runScript.`when`?.toCondition(),
                         label = runScript.label,
                         optional = runScript.optional,
+                    )
+                )
+            )
+
+            runShellCommand != null -> listOf(
+                MaestroCommand(
+                    RunShellCommand(
+                        command = runShellCommand.command,
+                        env = runShellCommand.env ?: emptyMap(),
+                        condition = runShellCommand.`when`?.toCondition(),
+                        workingDirectory = runShellCommand.workingDirectory,
+                        label = runShellCommand.label,
+                        optional = runShellCommand.optional,
+                        outputVariable = runShellCommand.outputVariable,
+                        timeout = runShellCommand.timeout,
                     )
                 )
             )
@@ -624,6 +654,7 @@ data class YamlFluentCommand(
                 .flatMap { it.toCommands(flowPath, appId) },
             label = repeat.label,
             optional = repeat.optional,
+            trackIterations = repeat.trackIterations,
         )
     )
 

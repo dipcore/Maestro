@@ -31,4 +31,15 @@ object Js {
             .replace("'", "\\'")
     }
 
+    /** Escapes [text] so that it can be embedded verbatim in a quoted JS string literal. */
+    fun escapeJsString(text: String): String {
+        return text
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+    }
+
 }

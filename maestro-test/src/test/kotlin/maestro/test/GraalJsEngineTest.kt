@@ -5,6 +5,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo
 import com.google.common.net.HttpHeaders
 import com.google.common.truth.Truth.assertThat
 import maestro.js.GraalJsEngine
+import maestro.orchestra.util.Env.evaluateScriptsLenient
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
@@ -65,5 +66,28 @@ class GraalJsEngineTest : JsEngineTest() {
         
         // Scoped variable should no longer be accessible (undefined)
         assertThat(engine.evaluateScript("SCOPED_VAR").toString()).contains("undefined")
+    }
+
+    @Test
+    fun `Label evaluation does not retain a context per evaluation`() {
+        repeat(20) { "${'$'}{1 + 1}".evaluateScriptsLenient(engine) }
+
+        val contexts = GraalJsEngine::class.java.getDeclaredField("openContexts")
+            .apply { isAccessible = true }
+            .get(engine) as Set<*>
+        assertThat(contexts.size).isAtMost(1)
+    }
+
+    @Test
+    fun `Label evaluation sees the current env and keeps output objects alive`() {
+        engine.enterEnvScope()
+        engine.putEnv("SCOPED", "in")
+        assertThat("${'$'}{SCOPED}".evaluateScriptsLenient(engine)).isEqualTo("in")
+        engine.leaveEnvScope()
+        assertThat("${'$'}{SCOPED}".evaluateScriptsLenient(engine)).isEqualTo("${'$'}{SCOPED}")
+
+        "${'$'}{output.fromLabel = {n: 5}}".evaluateScriptsLenient(engine)
+        assertThat("${'$'}{typeof SCOPED}".evaluateScriptsLenient(engine)).isEqualTo("undefined")
+        assertThat(engine.evaluateScript("output.fromLabel.n").toString()).isEqualTo("5")
     }
 }

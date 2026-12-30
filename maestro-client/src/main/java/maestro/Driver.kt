@@ -41,6 +41,11 @@ interface Driver {
 
     fun killApp(appId: String)
 
+    /** Reboot the device and block until [appId] is the resumed (foreground) app again. */
+    fun reboot(appId: String, timeoutMs: Long) {
+        throw MaestroException.InvalidCommand("reboot is only supported on Android")
+    }
+
     fun clearAppState(appId: String)
 
     fun clearKeychain()

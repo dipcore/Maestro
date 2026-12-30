@@ -33,6 +33,12 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
     }
 }
 
+kotlin {
+    jvmToolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}
+
 mavenPublishing {
     publishToMavenCentral(true)
 }

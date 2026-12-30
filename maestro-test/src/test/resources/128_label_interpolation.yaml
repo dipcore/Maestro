@@ -1,0 +1,11 @@
+appId: com.example.app
+---
+- tapOn:
+    id: "primary"
+    label: "Tap primary button for ${USERNAME}"
+- tapOn:
+    id: "secondary"
+    label: "Plain literal label"
+- tapOn:
+    id: "tertiary"
+    label: "Value is ${notDefined}"

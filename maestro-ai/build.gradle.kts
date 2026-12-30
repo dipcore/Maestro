@@ -58,3 +58,9 @@ tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
         freeCompilerArgs.addAll("-Xjdk-release=17")
     }
 }
+
+kotlin {
+    jvmToolchain {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    }
+}

@@ -1,0 +1,7 @@
+appId: com.example.app
+---
+- reboot
+- reboot: com.other.app
+- reboot:
+    timeout: 60000
+    label: "Reboot the box"

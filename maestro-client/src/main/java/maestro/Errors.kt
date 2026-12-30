@@ -29,6 +29,8 @@ sealed class MaestroException(override val message: String, cause: Throwable? = 
 
     class DriverTimeout(message: String, val debugMessage: String? = null, cause: Throwable? = null): MaestroException(message, cause)
 
+    class DeviceConnectionLost(message: String, cause: Throwable? = null) : MaestroException(message, cause)
+
     open class AssertionFailure(
         message: String,
         val hierarchyRoot: TreeNode,
@@ -61,6 +63,8 @@ sealed class MaestroException(override val message: String, cause: Throwable? = 
     class MissingAppleTeamId(message: String, cause: Throwable? = null): MaestroException(message, cause)
 
     class IOSDeviceDriverSetupException(message: String, cause: Throwable? = null): MaestroException(message, cause)
+
+    class CommandLineException(message: String, cause: Throwable? = null) : MaestroException(message, cause)
 }
 
 sealed class MaestroDriverStartupException(override val message: String, cause: Throwable? = null): RuntimeException(message, cause) {

@@ -42,7 +42,12 @@ object AndroidAppFiles {
             .output.substringAfterLast("package:").substringBefore("=$appId")
         apkPath.substringBefore("=$appId")
         val dst = File.createTempFile("tmp", ".apk")
-        dadb.pull(dst, apkPath)
+        try {
+            dadb.pull(dst, apkPath)
+        } catch (e: Exception) {
+            dst.delete()
+            throw e
+        }
         return dst
     }
 

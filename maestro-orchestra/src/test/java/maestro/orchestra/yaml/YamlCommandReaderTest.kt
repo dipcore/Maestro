@@ -34,9 +34,11 @@ import maestro.orchestra.MaestroOnFlowStart
 import maestro.orchestra.OpenLinkCommand
 import maestro.orchestra.PasteTextCommand
 import maestro.orchestra.PressKeyCommand
+import maestro.orchestra.RebootCommand
 import maestro.orchestra.RepeatCommand
 import maestro.orchestra.RunFlowCommand
 import maestro.orchestra.RunScriptCommand
+import maestro.orchestra.RunShellCommand
 import maestro.orchestra.SetOrientationCommand
 import maestro.orchestra.ScrollCommand
 import maestro.orchestra.ScrollUntilVisibleCommand
@@ -547,6 +549,31 @@ internal class YamlCommandReaderTest {
     }
 
     @Test
+    fun reboot(
+        @YamlFile("030_reboot.yaml") commands: List<Command>,
+    ) {
+        assertThat(commands).containsExactly(
+            ApplyConfigurationCommand(MaestroConfig(
+                appId = "com.example.app"
+            )),
+            // bare `- reboot` defaults to the flow's appId
+            RebootCommand(
+                appId = "com.example.app"
+            ),
+            // `- reboot: <appId>` overrides it
+            RebootCommand(
+                appId = "com.other.app"
+            ),
+            // map form: explicit timeout + label, appId still defaulted
+            RebootCommand(
+                appId = "com.example.app",
+                timeoutMs = 60000,
+                label = "Reboot the box"
+            ),
+        )
+    }
+
+    @Test
     fun waitToSettleTimeoutMsCommands(
         @YamlFile("027_waitToSettleTimeoutMs.yaml") commands: List<Command>
     ) {
@@ -582,6 +609,25 @@ internal class YamlCommandReaderTest {
                 endPoint = Point(x = 300, y = 400),
                 waitToSettleTimeoutMs = 50,
                 duration = 400L
+            )
+        )
+    }
+
+    @Test
+    fun runShellCommand(
+        @YamlFile("029_runShellCommand.yaml") commands: List<Command>
+    ) {
+        assertThat(commands).containsExactly(
+            ApplyConfigurationCommand(MaestroConfig(
+                appId = "com.example.app"
+            )),
+            RunShellCommand(
+                command = "echo Hello, world!",
+                outputVariable = "SHELL_OUTPUT",
+                timeout = 1000L,
+                optional = false,
+                label = "Run echo command",
+                condition = null,
             )
         )
     }

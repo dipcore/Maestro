@@ -30,6 +30,7 @@ import maestro.device.Device
 import maestro.cli.device.PickDeviceInteractor
 import maestro.cli.driver.DriverBuilder
 import maestro.cli.driver.RealIOSDeviceDriver
+import maestro.cli.util.EnvUtils
 import maestro.cli.util.PrintUtils
 import maestro.device.Platform
 import maestro.utils.CliInsights
@@ -58,6 +59,7 @@ object MaestroSessionManager {
     private const val defaultXctestHost = "127.0.0.1"
     private const val defaultXcTestPort = 22087
 
+    private val driverHostPorts = 7001..7128
     private val executor = Executors.newScheduledThreadPool(1)
     private val logger = LoggerFactory.getLogger(MaestroSessionManager::class.java)
 
@@ -74,6 +76,7 @@ object MaestroSessionManager {
         reinstallDriver: Boolean = true,
         deviceIndex: Int? = null,
         executionPlan: WorkspaceExecutionPlanner.ExecutionPlan? = null,
+        isTestRun: Boolean = false,
         block: (MaestroSession) -> T,
     ): T {
         val selectedDevice = selectDevice(
@@ -85,13 +88,39 @@ object MaestroSessionManager {
             platform = Platform.fromString(platform),
             deviceIndex = deviceIndex,
         )
-        val sessionId = UUID.randomUUID().toString()
+        val sessions = SessionStore.default
+        val unassigned = SessionStore.Session(
+            id = UUID.randomUUID().toString(),
+            platform = selectedDevice.platform,
+            deviceId = sessionDeviceId(
+                listedId = selectedDevice.device?.instanceId,
+                host = selectedDevice.host,
+                port = selectedDevice.port,
+                deviceId = selectedDevice.deviceId,
+                discover = { selectedDevice.dadb?.toString() },
+            ),
+            driverHostPort = null,
+        )
+        // Registered before the driver starts, so later sessions on this device find the port
+        val (choice, sessionRecord) = registerSession(
+            sessions = sessions,
+            session = unassigned,
+            requestedPort = driverHostPort,
+            isTestRun = isTestRun,
+            // An XCTest runner kept or started outside this process already listens on the preferred port
+            reusesRunner = selectedDevice.platform == Platform.IOS &&
+                (!reinstallDriver || !System.getenv("USE_XCODE_TEST_RUNNER").isNullOrEmpty()),
+            locksDir = EnvUtils.xdgStateHome().resolve("locks"),
+            ports = driverHostPorts,
+        )
+        val hostPort = sessionRecord.driverHostPort
+        logger.info("Using driver host port ${hostPort ?: "default"} for device ${sessionRecord.deviceId}")
 
         val heartbeatFuture = executor.scheduleAtFixedRate(
             {
                 try {
                     Thread.sleep(1000) // Add a 1-second delay here for fixing race condition
-                    SessionStore.heartbeat(sessionId, selectedDevice.platform)
+                    sessions.heartbeat(sessionRecord)
                 } catch (e: Exception) {
                     logger.error("Failed to record heartbeat", e)
                 }
@@ -101,27 +130,26 @@ object MaestroSessionManager {
             TimeUnit.SECONDS
         )
 
-        val session = createMaestro(
-            selectedDevice = selectedDevice,
-            connectToExistingSession = if (isStudio) {
-                false
-            } else {
-                SessionStore.hasActiveSessions(
-                    sessionId,
-                    selectedDevice.platform
-                )
-            },
-            isStudio = isStudio,
-            isHeadless = isHeadless,
-            driverHostPort = driverHostPort,
-            reinstallDriver = reinstallDriver,
-            platformConfiguration = executionPlan?.workspaceConfig?.platform
-        )
+        val session = runCatching {
+            createMaestro(
+                selectedDevice = selectedDevice,
+                connectToExistingSession = !isStudio && choice.isShared,
+                isStudio = isStudio,
+                isHeadless = isHeadless,
+                driverHostPort = hostPort,
+                reinstallDriver = reinstallDriver,
+                platformConfiguration = executionPlan?.workspaceConfig?.platform
+            )
+        }.onFailure {
+            heartbeatFuture.cancel(true)
+            sessions.delete(sessionRecord)
+            choice.release()
+        }.getOrThrow()
         Runtime.getRuntime().addShutdownHook(thread(start = false) {
             heartbeatFuture.cancel(true)
-            SessionStore.delete(sessionId, selectedDevice.platform)
+            sessions.delete(sessionRecord)
             runCatching { ScreenReporter.reportMaxDepth() }
-            if (SessionStore.activeSessions().isEmpty()) {
+            if (!sessions.hasActiveSessions(sessionRecord)) {
                 session.close()
             }
         })
@@ -165,7 +193,10 @@ object MaestroSessionManager {
             )
         }
 
-        if (isAndroid(host, port)) {
+        // Discovered once, so that the session id names the device the driver opens
+        val dadb = if (port == null) runCatching { Dadb.discover(host) }.getOrNull() else null
+
+        if (dadb != null || isAndroid(host, port)) {
             val deviceType = when {
                 deviceId?.startsWith("emulator") == true -> Device.DeviceType.EMULATOR
                 else -> Device.DeviceType.REAL
@@ -175,7 +206,8 @@ object MaestroSessionManager {
                 host = host,
                 port = port,
                 deviceId = deviceId,
-                deviceType = deviceType
+                deviceType = deviceType,
+                dadb = dadb,
             )
         }
 
@@ -226,6 +258,7 @@ object MaestroSessionManager {
                     selectedDevice.port,
                     driverHostPort,
                     !connectToExistingSession,
+                    selectedDevice.dadb,
                 ),
                 device = null,
             )
@@ -274,11 +307,13 @@ object MaestroSessionManager {
         port: Int?,
         driverHostPort: Int?,
         openDriver: Boolean,
+        discovered: Dadb?,
     ): Maestro {
         val dadb = if (port != null) {
             Dadb.create(host ?: defaultHost, port)
         } else {
-            Dadb.discover(host ?: defaultHost)
+            discovered
+                ?: Dadb.discover(host ?: defaultHost)
                 ?: createAdbServerDadb()
                 ?: error("No android devices found.")
         }
@@ -440,6 +475,7 @@ object MaestroSessionManager {
         val port: Int? = null,
         val deviceId: String? = null,
         val deviceType: Device.DeviceType,
+        val dadb: Dadb? = null,
     )
 
     data class MaestroSession(

@@ -76,6 +76,10 @@ private val stringCommands = mapOf<String, (JsonLocation) -> YamlFluentCommand>(
         _location = location,
         killApp = YamlKillApp()
     )},
+    "reboot" to { location -> YamlFluentCommand(
+        _location = location,
+        reboot = YamlReboot()
+    )},
     "clearState" to { location -> YamlFluentCommand(
         _location = location,
         clearState = YamlClearState(
