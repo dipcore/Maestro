@@ -26,12 +26,11 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Process-global registry of active `repeat` blocks across all running Orchestra instances.
  *
- * Why: the live count of completed iterations is tracked per-command in [Orchestra.CommandMetadata],
- * but that data is bound to an [Orchestra] instance and not reachable from a JVM shutdown hook.
- * A shutdown hook is the only place we can react to Ctrl-C, so the count has to live somewhere
- * the hook can read. Each `repeat` registers a tracker on entry, updates it after each iteration,
- * and unregisters on normal exit; whatever remains when the JVM is going down is what was
- * interrupted.
+ * Why: a JVM shutdown hook is the only place we can react to Ctrl-C, and it cannot reach
+ * [Orchestra.CommandMetadata], which is bound to an [Orchestra] instance and whose `numberOfRuns`
+ * is the iteration in progress for tracked repeats. Each `repeat` registers a tracker on entry,
+ * sets its completed count after each iteration, and unregisters on normal exit. Whatever remains
+ * when the JVM is going down is what was interrupted.
  *
  * Each entry stays cheap (a few fields + an AtomicLong), and the registry is concurrent-safe
  * so multiple flows (e.g. studio + test) running in the same JVM don't trip over each other.
@@ -48,7 +47,7 @@ object RepeatProgress {
 
     private val nextId = AtomicLong(0)
     private val active = ConcurrentHashMap<Long, Entry>()
-    private val hookInstalled = AtomicLong(0)
+    private val hookInstalled = AtomicBoolean(false)
 
     fun register(label: String, target: Int?): Entry {
         installHookIfNeeded()
@@ -58,59 +57,41 @@ object RepeatProgress {
     }
 
     /**
-     * Emit `MAESTRO_ITERATIONS=<n>` for [entry] exactly once, then remove it from the registry.
-     * Safe to call from both the normal `finally` path and the shutdown hook concurrently —
-     * [Entry.reported] guarantees only one emission wins the race.
+     * Emit `MAESTRO_ITERATIONS=<completed iterations>` for [entry] exactly once, then remove it.
+     * Synchronized with [reportActive] so that the shutdown hook cannot interleave with it.
      */
+    @Synchronized
     fun reportAndComplete(entry: Entry) {
+        report(entry)
+        active.remove(entry.id)
+    }
+
+    /**
+     * Report every still-active entry, innermost first, so that `tail -1` reads the outermost one.
+     * This is what the shutdown hook runs on Ctrl-C.
+     */
+    @Synchronized
+    fun reportActive() {
+        try {
+            active.values.sortedByDescending { it.id }.forEach(::report)
+        } catch (ignored: Throwable) {
+            // Must not throw from a shutdown hook.
+        }
+    }
+
+    private fun report(entry: Entry) {
         if (entry.reported.compareAndSet(false, true)) {
             System.err.println("MAESTRO_ITERATIONS=${entry.counter.get()}")
-        }
-        active.remove(entry.id)
-    }
-
-    fun complete(entry: Entry) {
-        active.remove(entry.id)
-    }
-
-    /**
-     * Snapshot of currently-active entries. Used by the shutdown hook and by tests.
-     */
-    fun snapshot(): List<Entry> = active.values.sortedBy { it.id }
-
-    /**
-     * Build the summary line(s) for the given entries. Returns empty string when there are no
-     * active entries, so callers can `if (s.isNotEmpty()) print(s)`.
-     *
-     * Format per entry: `MAESTRO_ITERATIONS=<n>`
-     * When multiple flagged repeats are active simultaneously, one line is emitted per entry.
-     */
-    fun buildSummary(entries: List<Entry> = snapshot()): String {
-        if (entries.isEmpty()) return ""
-        return entries.joinToString(separator = "\n") { entry ->
-            "MAESTRO_ITERATIONS=${entry.counter.get()}"
         }
     }
 
     private fun installHookIfNeeded() {
-        if (hookInstalled.compareAndSet(0, 1)) {
+        if (hookInstalled.compareAndSet(false, true)) {
             try {
-                Runtime.getRuntime().addShutdownHook(Thread(::onShutdown, "maestro-repeat-progress"))
+                Runtime.getRuntime().addShutdownHook(Thread(::reportActive, "maestro-repeat-progress"))
             } catch (ignored: Throwable) {
                 // Adding a shutdown hook can fail if the JVM is already shutting down; harmless.
             }
-        }
-    }
-
-    private fun onShutdown() {
-        try {
-            for (entry in snapshot()) {
-                if (entry.reported.compareAndSet(false, true)) {
-                    System.err.println("MAESTRO_ITERATIONS=${entry.counter.get()}")
-                }
-            }
-        } catch (ignored: Throwable) {
-            // Must not throw from a shutdown hook.
         }
     }
 

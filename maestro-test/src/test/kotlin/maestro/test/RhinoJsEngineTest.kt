@@ -54,6 +54,15 @@ class RhinoJsEngineTest : JsEngineTest() {
     }
 
     @Test
+    fun `putEnvVerbatim keeps values as they are`() {
+        val value = "C:\\new \\ 'q' \"d\" a\nb\rc\u2028d\u2029e\\"
+
+        engine.putEnvVerbatim("FOO", value)
+
+        assertThat(engine.evaluateScript("FOO").toString()).isEqualTo(value)
+    }
+
+    @Test
     fun `parseInt returns a double representation`() {
         val result = engine.evaluateScript("parseInt('1')").toString()
         assertThat(result).isEqualTo("1.0")

@@ -58,7 +58,6 @@ import picocli.CommandLine.Option
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.Callable
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.absolutePathString
 import kotlin.math.roundToInt
 
@@ -197,7 +196,6 @@ class TestCommand : Callable<Int> {
     @CommandLine.Spec
     lateinit var commandSpec: CommandLine.Model.CommandSpec
 
-    private val usedPorts = ConcurrentHashMap<Int, Boolean>()
     private val logger = LoggerFactory.getLogger(TestCommand::class.java)
 
     private fun includesWebFlow(): Boolean {
@@ -353,22 +351,22 @@ class TestCommand : Callable<Int> {
         debugOutputPath: Path,
         testOutputDir: Path?,
     ): Triple<Int?, Int?, TestExecutionSummary?> {
-        val driverHostPort = selectPort(effectiveShards)
         val deviceId = deviceIds[shardIndex]
         val executionPlan = chunkPlans[shardIndex]
 
-        logger.info("[shard ${shardIndex + 1}] Selected device $deviceId using port $driverHostPort with execution plan $executionPlan")
+        logger.info("[shard ${shardIndex + 1}] Selected device $deviceId with execution plan $executionPlan")
 
         return MaestroSessionManager.newSession(
             host = parent?.host,
             port = parent?.port,
             teamId = appleTeamId,
-            driverHostPort = driverHostPort,
+            driverHostPort = null,
             deviceId = deviceId,
             platform = parent?.platform,
             isHeadless = headless,
             reinstallDriver = reinstallDriver,
-            executionPlan = executionPlan
+            executionPlan = executionPlan,
+            isTestRun = true,
         ) { session ->
             val maestro = session.maestro
             val device = session.device
@@ -399,12 +397,6 @@ class TestCommand : Callable<Int> {
             }
         }
     }
-
-    private fun selectPort(effectiveShards: Int): Int =
-        if (effectiveShards == 1) 7001
-        else (7001..7128).shuffled().find { port ->
-            usedPorts.putIfAbsent(port, true) == null
-        } ?: error("No available ports found")
 
     private fun runSingleFlow(
         maestro: Maestro,

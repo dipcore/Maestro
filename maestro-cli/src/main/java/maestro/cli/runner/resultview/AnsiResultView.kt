@@ -35,13 +35,19 @@ import maestro.utils.Insight
 import maestro.utils.chunkStringByWordCount
 import org.fusesource.jansi.Ansi
 import org.fusesource.jansi.AnsiConsole
+import org.fusesource.jansi.internal.CLibrary
 import sun.misc.Signal
+import java.io.PrintStream
 import kotlin.system.exitProcess
 
 class AnsiResultView(
     private val prompt: String? = null,
     private val printCommandLogs: Boolean = true,
     private val useEmojis: Boolean = true,
+    // Whether we are attached to an interactive terminal. When false, fall back to append-only
+    // output (no cursor control codes). Based on stdout, so a redirected stdin does not matter.
+    private val isInteractive: Boolean = isTerminal(CLibrary.STDOUT_FILENO),
+    stderrIsTerminal: Boolean = isTerminal(CLibrary.STDERR_FILENO),
 ) : ResultView {
 
     private val startTimestamp = System.currentTimeMillis()
@@ -52,14 +58,12 @@ class AnsiResultView(
     // Null means no frame has been printed yet.
     private var previousFrameRows: Int? = null
 
-    // Whether we are currently running attached to an interactive terminal.
-    // When false, fall back to append-only output (no cursor control codes).
-    private val isInteractive: Boolean = System.console() != null
-
     private var cursorHidden = false
 
-    // Set by the SIGINT handler so renderFrame stops emitting cursor-control codes
-    // after the user hit Ctrl+C — otherwise an in-flight repaint racing with the
+    private var lastFrame = ""
+
+    // Set on shutdown and Ctrl+C so renderFrame stops emitting cursor-control codes
+    // afterwards, otherwise an in-flight repaint racing with the
     // signal handler would re-hide the cursor we just restored.
     @Volatile private var shuttingDown = false
 
@@ -68,15 +72,33 @@ class AnsiResultView(
             // Restore the cursor on every exit path. The shutdown hook covers normal exit
             // and SIGTERM; the SIGINT handler below handles Ctrl+C synchronously so we
             // beat any in-flight renderFrame to the last byte on the wire.
-            Runtime.getRuntime().addShutdownHook(Thread { showCursor() })
+            Runtime.getRuntime().addShutdownHook(Thread(::onShutdown))
             runCatching {
                 Signal.handle(Signal("INT")) {
-                    shuttingDown = true
-                    showCursor()
+                    onShutdown()
                     exitProcess(130)
                 }
             }
+            if (stderrIsTerminal) routeMarkers(this)
         }
+    }
+
+    internal fun onShutdown() {
+        shuttingDown = true
+        synchronized(this) { showCursor() }
+    }
+
+    /** Writes a stderr line above the live frame, so the next redraw does not leave stale rows. */
+    @Synchronized
+    private fun printAboveFrame(printLine: () -> Unit) {
+        val rows = previousFrameRows
+        if (shuttingDown || rows == null) return printLine()
+
+        eraseFrame(rows)
+        System.out.flush()
+        printLine()
+        print(lastFrame)
+        System.out.flush()
     }
 
     override fun setState(state: UiState) {
@@ -148,7 +170,7 @@ class AnsiResultView(
         render(" ".repeat(2))
         render(
             commandState.displayedDescription()
-                .replace("(?<!\\\\)\\\$\\{.*}".toRegex()) { match ->
+                .replace("(?<!\\\\)\\\$\\{.*?}".toRegex()) { match ->
                     "@|cyan ${match.value}|@"
                 }
         )
@@ -263,6 +285,7 @@ class AnsiResultView(
         renderFrame(rendered, rows)
     }
 
+    @Synchronized
     private fun renderFrame(frame: String, rows: Int) {
         if (shuttingDown) return
         if (!isInteractive) {
@@ -279,17 +302,19 @@ class AnsiResultView(
             cursorHidden = true
         }
 
-        val previous = previousFrameRows
-        if (previous != null && previous > 0) {
-            // Move cursor up to the start of the previous frame, then erase to end of screen.
-            // ESC[<N>A = cursor up N rows; ESC[0J = erase from cursor to end of screen.
-            print("[${previous}A[0J")
-        }
+        previousFrameRows?.let { eraseFrame(it) }
 
         print(frame)
         System.out.flush()
         frames.add(createFrame(frame))
         previousFrameRows = rows
+        lastFrame = frame
+    }
+
+    private fun eraseFrame(rows: Int) {
+        // Move cursor up to the start of the previous frame, then erase to end of screen.
+        // ESC[<N>A = cursor up N rows; ESC[0J = erase from cursor to end of screen.
+        if (rows > 0) print("[${rows}A[0J")
     }
 
     private fun countPhysicalRows(plain: String): Int {
@@ -388,8 +413,31 @@ class AnsiResultView(
 
     data class Frame(val timestamp: Long, val content: String)
 
+    private class MarkerStream(target: PrintStream) : PrintStream(target, true) {
+        override fun println(x: String?) {
+            val view = markerView
+            if (view != null && x != null && MARKER_REGEX.matches(x)) {
+                view.printAboveFrame { super.println(x) }
+            } else {
+                super.println(x)
+            }
+        }
+    }
+
     companion object {
         private const val DEFAULT_TERMINAL_WIDTH = 80
+
+        // The NAME=value lines that flows and repeat blocks print to stderr for wrapper scripts.
+        private val MARKER_REGEX = Regex("^[A-Z][A-Z0-9_]*=.*")
+
+        @Volatile private var markerView: AnsiResultView? = null
+
+        private fun isTerminal(fileDescriptor: Int) = CLibrary.isatty(fileDescriptor) != 0
+
+        private fun routeMarkers(view: AnsiResultView) {
+            markerView = view
+            if (System.err !is MarkerStream) System.setErr(MarkerStream(System.err))
+        }
 
         // Matches CSI sequences (ESC [ ... final-byte) and standalone ESC codes used by jansi.
         private val ANSI_ESCAPE_REGEX = Regex("\\[[0-?]*[ -/]*[@-~]")

@@ -4,13 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository context
 
-This is a **fork** of [mobile-dev-inc/maestro](https://github.com/mobile-dev-inc/maestro). The active branch `feat/run-shell-command` adds a `runShell` YAML command that executes shell commands from a flow and exposes the output via the `COMMAND_LINE_OUTPUT` environment variable. Note that upstream `CONTRIBUTING.md` explicitly forbids executing bash scripts from Maestro commands ("code should assume that it is running in a sandbox environment"); this branch deliberately diverges from that constraint. Keep that tension in mind when reasoning about scope.
+This is a **fork** of [mobile-dev-inc/maestro](https://github.com/mobile-dev-inc/maestro). The active branch `feat/run-shell-command` adds a `runShellCommand` YAML command that runs a host command (no shell is involved) from a flow and exposes the output via the `COMMAND_LINE_OUTPUT` environment variable. Note that upstream `CONTRIBUTING.md` explicitly forbids executing bash scripts from Maestro commands ("code should assume that it is running in a sandbox environment"); this branch deliberately diverges from that constraint. Keep that tension in mind when reasoning about scope.
 
 Branch-specific code lives in:
-- `maestro-utils/src/main/kotlin/CommandLine.kt` — process execution + output escaping
+- `maestro-utils/src/main/kotlin/CommandLine.kt` — process execution (no shell) + output normalization
 - `maestro-orchestra-models/.../Commands.kt` — `RunShellCommand`
 - `maestro-orchestra/.../Orchestra.kt` — handler
 - `maestro-orchestra/.../yaml/YamlRunShellCommand.kt` + `YamlFluentCommand.kt` — YAML mapping
+
+Other branch features:
+- `reboot` (Android only) - `yaml/YamlReboot.kt`, `RebootCommand`, `AndroidDriver.reboot`
+- Android auto-reconnect after a lost device - `AndroidDriver.withRecovery` / `reconnect`, 10 minute budget and timeouts in `drivers/DeviceLink.kt`. New device calls go through `runDeviceCall` or `deviceShell`, with `readOnly = true` only if repeating them is harmless. Code that sets up or rebuilds the driver runs inside `locked { }` and talks to the device through `step`. A driver served by another Maestro process on the same port is attached to (`attachToOwner`), never replaced
+- `${...}` label interpolation - `orchestra/util/Env.kt`, `Orchestra.preEvaluateLabels`
+- `repeat` with `trackIterations` - `orchestra/RepeatProgress.kt`, `Orchestra.kt`
+- Per-device sessions and driver port locking - `maestro-cli/.../session/` (`SessionStore`, `DriverHostPort`, `DriverHostPortLock`)
+- JS `console.log` `NAME=value` markers mirrored to stderr - `Orchestra.JS_MARKER_REGEX`
 
 ## Build, run, test
 
@@ -62,7 +70,7 @@ Maestro is a multi-project Gradle build. The dependency graph image lives at `as
 2. **`MaestroCommand`** (in `maestro-orchestra-models`) — a JSON-serializable wrapper holding *one* concrete `Command`. It is intentionally **not** a `sealed class` so it stays JSON-friendly; every new command adds a nullable field to this wrapper.
 3. **`Orchestra`** (in `maestro-orchestra`) — interpreter that walks the command list and translates each `MaestroCommand` into calls against the `Maestro` API. This is where conditionals, retries, `runFlow` scoping, and environment-variable resolution live.
 4. **`Maestro`** (in `maestro-client`) — target-agnostic device API (tap, swipe, find element, etc.).
-5. **`Driver`** interface (in `maestro-client`, implementations in `maestro-android`, `maestro-ios-driver`, `maestro-web`) — the only place platform-specific code is allowed.
+5. **`Driver`** interface (in `maestro-client`, Android/iOS/Web implementations in `maestro-client/src/main/java/maestro/drivers`) — the only place platform-specific code is allowed.
 
 **Invariants to preserve:**
 - `Maestro` and `Orchestra` must stay platform-agnostic. Platform branching belongs behind the `Driver` interface.
@@ -79,7 +87,7 @@ Maestro is a multi-project Gradle build. The dependency graph image lives at `as
 4. Handle execution in `Orchestra.kt`. If new device behavior is needed, extend `Maestro` and `Driver` (and every `Driver` implementation).
 5. Add an integration test in `maestro-test` (`IntegrationTest`) and a YAML parsing test in `maestro-orchestra` (`YamlCommandReaderTest`, with a fixture YAML under `src/test/resources/YamlCommandReaderTest/`).
 
-The `runShell` work on this branch is a worked example of the full path — use it as a reference when adding commands.
+The `runShellCommand` work on this branch is a worked example of the full path — use it as a reference when adding commands.
 
 ## CLI module map
 
@@ -88,5 +96,5 @@ The `runShell` work on this branch is a worked example of the full path — use 
 ## Conventions called out by upstream
 
 - Don't refactor adjacent code "while you're there" — see `CONTRIBUTING.md`. Maestro's stance is "don't fix it if it isn't broken."
-- Default to Java 8 source-compat *targets* for runtime concerns (analytics show many users still on JDK 8 to *run* the CLI), even though we compile with JDK 17.
+- The minimum JVM is 17, both to compile and to run the CLI (Java 17 toolchain and `-Xjdk-release=17`).
 - A forked `kotlin-sdk` is wired via `sourceControl` in `settings.gradle.kts` (producing `io.modelcontextprotocol:kotlin-sdk`) — don't replace it with a Maven coordinate without checking why the fork exists.

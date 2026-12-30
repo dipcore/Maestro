@@ -26,6 +26,14 @@ import maestro.orchestra.MaestroCommand
 import maestro.orchestra.MaestroConfig
 import maestro.orchestra.Orchestra
 import maestro.orchestra.RepeatProgress
+import maestro.orchestra.RetryCommand
+import maestro.orchestra.AssertConditionCommand
+import maestro.orchestra.Condition
+import maestro.orchestra.ElementSelector
+import maestro.orchestra.EvalScriptCommand
+import maestro.orchestra.RepeatCommand
+import maestro.orchestra.RunShellCommand
+import java.util.IdentityHashMap
 import maestro.orchestra.TapOnElementCommand
 import maestro.orchestra.error.UnicodeNotSupportedError
 import maestro.orchestra.util.Env.withDefaultEnvVars
@@ -3350,6 +3358,27 @@ class IntegrationTest {
     }
 
     @Test
+    fun `Case 132 - Reboot device and wait for app`() {
+        // Given
+        val commands = readCommands("132_reboot")
+
+        val driver = driver {
+        }
+
+        // When
+        Maestro(driver).use {
+            runBlocking {
+                orchestra(it).runFlow(commands)
+            }
+        }
+
+        // Then
+        // No test failure — bare `reboot` uses the flow's appId, `reboot: <id>` overrides it.
+        driver.assertHasEvent(Event.Reboot("com.example.app"))
+        driver.assertHasEvent(Event.Reboot("another.app"))
+    }
+
+    @Test
     fun `Case 117 - Scroll until view is visible - with speed and timeout evaluate`() {
         // Given
         val commands = readCommands("117_scroll_until_visible_speed")
@@ -3943,9 +3972,8 @@ class IntegrationTest {
         assertThat(descriptions["primary"]).isEqualTo("Tap primary button for Alice")
         // A label without ${...} is left untouched
         assertThat(descriptions["secondary"]).isEqualTo("Plain literal label")
-        // An undefined reference must not crash the flow; the label still renders
-        assertThat(descriptions["tertiary"]).isNotNull()
-        assertThat(descriptions["tertiary"]).startsWith("Value is ")
+        // An undefined reference must not crash the flow and is left as the raw expression
+        assertThat(descriptions["tertiary"]).isEqualTo("Value is \${notDefined}")
         // And the taps did happen
         driver.assertHasEvent(Event.Tap(Point(50, 50)))
     }
@@ -4020,13 +4048,10 @@ class IntegrationTest {
         assertThat(initialLabels["fourth"]).isEqualTo("Send PIN digit 4 = 4")
         // A label without `${...}` is left untouched and never gets an override.
         assertThat(finalLabels["fifth"]).isNull()
-        // Forward reference: while still pending, the unresolved part stays raw rather
-        // than printing "undefined".
+        // Forward reference: still raw while pending, and `sixth` runs before evalScript so it stays raw.
         assertThat(sixthBeforeForwardRefSet).isEqualTo("Forward ref: \${output.result}")
-        // Once `output.result` is set, the seventh step's label (still pending at that
-        // point) resolves; final value for the previously-pending sixth also resolves
-        // before it executes.
-        assertThat(finalLabels["sixth"]).isEqualTo("Forward ref: done")
+        assertThat(finalLabels["sixth"]).isEqualTo("Forward ref: \${output.result}")
+        // `seventh` is still pending when `output.result` is set, so it resolves.
         assertThat(finalLabels["seventh"]).isEqualTo("After: done")
     }
 
@@ -4072,36 +4097,6 @@ class IntegrationTest {
         ).inOrder()
         // ...and is gone outside the loop (typeof returns "undefined" when unset)
         assertThat(afterLoopLabel).isEqualTo("After loop undefined")
-    }
-
-    @Test
-    fun `Case 130b - RepeatProgress summary builder reports MAESTRO_ITERATIONS=N`() {
-        // Given - register two entries as if two sequential trackIterations repeats are
-        // mid-flight, advance their counters, and ask for the summary.
-        // This is the same path the shutdown hook takes on Ctrl-C.
-        RepeatProgress.resetForTesting()
-        val outer = RepeatProgress.register(label = "repeat outer", target = 5)
-        val inner = RepeatProgress.register(label = "repeat inner", target = null)
-        outer.counter.set(2)
-        inner.counter.set(7)
-
-        // When
-        val summary = RepeatProgress.buildSummary()
-
-        // Then - one MAESTRO_ITERATIONS= line per active block
-        assertThat(summary).isEqualTo(
-            """
-            MAESTRO_ITERATIONS=2
-            MAESTRO_ITERATIONS=7
-            """.trimIndent()
-        )
-
-        // And once completed, the entry drops out of the snapshot.
-        RepeatProgress.complete(outer)
-        assertThat(RepeatProgress.buildSummary()).isEqualTo("MAESTRO_ITERATIONS=7")
-
-        RepeatProgress.complete(inner)
-        assertThat(RepeatProgress.buildSummary()).isEmpty()
     }
 
     @Test
@@ -4207,8 +4202,8 @@ class IntegrationTest {
         val stderrLines = errBuffer.toString().trim().lines().filter { it.startsWith("MAESTRO_ITERATIONS=") }
         // Exactly one emission regardless of timing
         assertThat(stderrLines).hasSize(1)
-        // Value must be at least 1 (however many iterations completed before cancel)
-        assertThat(stderrLines[0]).startsWith("MAESTRO_ITERATIONS=")
+        // Cancelled inside the first iteration, so none completed
+        assertThat(stderrLines[0]).isEqualTo("MAESTRO_ITERATIONS=0")
     }
 
     @Test
@@ -4240,6 +4235,298 @@ class IntegrationTest {
             "Repeat 2/3 times",
             "Repeat 3/3 times",
         ).inOrder()
+    }
+
+    @Test
+    fun `Case 131 - console log NAME=value markers are mirrored to stderr, other logs are not`() {
+        // console.log lines shaped like NAME=value (uppercase name) are machine-readable markers
+        // for wrapper scripts and must be echoed to stderr (same channel as MAESTRO_ITERATIONS=).
+        // Ordinary log messages and lowercase-name lines must NOT leak to stderr.
+        val commands = readCommands("131_js_marker_stderr")
+        val driver = driver {
+        }
+        driver.addInstalledApp("com.example.app")
+
+        val originalErr = System.err
+        val errBuffer = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(errBuffer))
+        try {
+            Maestro(driver).use {
+                runBlocking {
+                    orchestra(it).runFlow(commands)
+                }
+            }
+        } finally {
+            System.setErr(originalErr)
+        }
+
+        val stderrOutput = errBuffer.toString().trim()
+        assertThat(stderrOutput).isEqualTo("BUG_COUNT=4/50")
+    }
+
+    @Test
+    fun `runShell evaluates scripts in command and workingDirectory`() {
+        val failures = runCommandsCollectingLabels(
+            MaestroCommand(DefineVariablesCommand(mapOf("WHO" to "world", "DIR" to "/"))),
+            shell("sh -c \"echo ${'$'}{WHO}; pwd\"", workingDirectory = "\${DIR}"),
+            check("COMMAND_LINE_OUTPUT === 'world\\n/'"),
+        ).failures
+
+        assertThat(failures).isEmpty()
+    }
+
+    @Test
+    fun `runShell output reaches GraalJS unescaped`() {
+        val graal = MaestroCommand(ApplyConfigurationCommand(MaestroConfig(ext = mapOf("jsEngine" to "graaljs"))))
+
+        val failures = runCommandsCollectingLabels(
+            graal,
+            shell("printf 'a\\nsay \"hi\" c:\\\\x\\n'"),
+            check("COMMAND_LINE_OUTPUT === 'a\\nsay \"hi\" c:\\\\x'"),
+        ).failures
+
+        assertThat(failures).isEmpty()
+    }
+
+    @Test
+    fun `runShell output reaches RhinoJS unescaped`() {
+        val failures = runCommandsCollectingLabels(
+            shell("printf 'a\\nsay \"hi\" c:\\\\x\\n'"),
+            check("COMMAND_LINE_OUTPUT === 'a\\nsay \"hi\" c:\\\\x'"),
+        ).failures
+
+        assertThat(failures).isEmpty()
+    }
+
+    @Test
+    fun `optional failing runShell is reported as warned`() {
+        val result = runCommandsCollectingLabels(
+            shell("false", optional = true),
+            shell("maestro-no-such-binary", optional = true),
+        )
+
+        assertThat(result.warned).hasSize(2)
+    }
+
+    @Test
+    fun `failing runShell is not wrapped twice`() {
+        val failures = runCommandsCollectingLabels(shell("false")).failures
+
+        assertThat(failures.single().message).startsWith("Shell command 'false' failed with exit code 1")
+    }
+
+    @Test
+    fun `finished steps keep the label they ran with`() {
+        val first = tap("Step ${'$'}{output.n}")
+        val second = tap("Step ${'$'}{output.n}")
+
+        val result = runCommandsCollectingLabels(
+            script("output.n = 'a'"), first, script("output.n = 'b'"), second,
+        )
+
+        assertThat(result.labels[first]).isEqualTo("Step a")
+        assertThat(result.labels[second]).isEqualTo("Step b")
+    }
+
+    @Test
+    fun `equal steps do not share metadata`() {
+        val first = script("console.log('hi')")
+        val second = script("console.log('hi')")
+
+        val result = runCommandsCollectingLabels(first, second)
+
+        assertThat(result.metadata[first]?.logMessages).containsExactly("hi")
+        assertThat(result.metadata[second]?.logMessages).containsExactly("hi")
+    }
+
+    @Test
+    fun `a throwing label expression does not abort the flow`() {
+        val step = tap("Value ${'$'}{output.a.b}")
+
+        val result = runCommandsCollectingLabels(step)
+
+        assertThat(result.failures).isEmpty()
+        assertThat(result.labels[step]).isEqualTo("Value ${'$'}{output.a.b}")
+    }
+
+    @Test
+    fun `labels are not evaluated again once their step started`() {
+        val failures = runCommandsCollectingLabels(
+            tap("${'$'}{output.count = (output.count || 0) + 1}"),
+            script("output.x = 1"),
+            script("output.x = 2"),
+            check("output.count == 2"),
+        ).failures
+
+        assertThat(failures).isEmpty()
+    }
+
+    @Test
+    fun `trackIterations keeps the user label and appends the count`() {
+        val repeat = MaestroCommand(
+            RepeatCommand(times = "2", commands = listOf(script("output.x = 1")), label = "Login", trackIterations = true)
+        )
+        val labels = mutableListOf<String>()
+
+        runCommandsCollectingLabels(repeat, onMetadata = { command, metadata ->
+            if (command === repeat) metadata.labeledCommand?.let { if (labels.lastOrNull() != it) labels.add(it) }
+        })
+
+        assertThat(labels).containsExactly("Login (1/2)", "Login (2/2)").inOrder()
+    }
+
+    @Test
+    fun `MAESTRO_ITERATIONS counts completed iterations only`() {
+        val body = script("if (MAESTRO_ITERATION == 2) throw new Error('boom')")
+        val repeat = MaestroCommand(RepeatCommand(times = "3", commands = listOf(body), trackIterations = true))
+
+        val stderr = captureStderr { runCommandsCollectingLabels(repeat) }
+
+        assertThat(stderr).isEqualTo("MAESTRO_ITERATIONS=1")
+    }
+
+    @Test
+    fun `interrupted nested repeats report the outermost last`() {
+        RepeatProgress.resetForTesting()
+        val outer = RepeatProgress.register(label = "repeat outer", target = 5)
+        val inner = RepeatProgress.register(label = "repeat inner", target = null)
+        outer.counter.set(2)
+        inner.counter.set(7)
+
+        val stderr = captureStderr { RepeatProgress.reportActive() }
+
+        assertThat(stderr.lines()).containsExactly("MAESTRO_ITERATIONS=7", "MAESTRO_ITERATIONS=2").inOrder()
+        RepeatProgress.resetForTesting()
+    }
+
+    @Test
+    fun `optional runShell does not swallow an interrupt`() {
+        assertInterruptEscapes { sleeping -> sleeping }
+    }
+
+    @Test
+    fun `retry does not swallow an interrupted runShell`() {
+        assertInterruptEscapes { sleeping ->
+            MaestroCommand(RetryCommand(maxRetries = "1", commands = listOf(sleeping), config = null))
+        }
+    }
+
+    private fun assertInterruptEscapes(wrap: (MaestroCommand) -> MaestroCommand) {
+        val started = java.io.File.createTempFile("maestro", "started").apply { deleteOnExit() }
+        val sleeping = shell("sh -c \"echo x >> ${started.absolutePath}; exec sleep 5\"", optional = true)
+        var result: FlowResult? = null
+        var interrupted = false
+        val runner = kotlin.concurrent.thread {
+            result = runCommandsCollectingLabels(wrap(sleeping))
+            interrupted = Thread.currentThread().isInterrupted
+        }
+        while (started.length() == 0L) Thread.sleep(10)
+
+        runner.interrupt()
+        runner.join(15000)
+
+        assertThat(result!!.warned).isEmpty()
+        assertThat(result!!.failures).isNotEmpty()
+        result!!.failures.forEach { assertThat(it).isInstanceOf(InterruptedException::class.java) }
+        assertThat(interrupted).isTrue()
+        assertThat(started.readLines()).hasSize(1)
+    }
+
+    private class FlowResult {
+        val labels = IdentityHashMap<MaestroCommand, String>()
+        val metadata = IdentityHashMap<MaestroCommand, Orchestra.CommandMetadata>()
+        val warned = mutableListOf<MaestroCommand>()
+        val failures = mutableListOf<Throwable>()
+    }
+
+    private fun runCommandsCollectingLabels(
+        vararg commands: MaestroCommand,
+        onMetadata: (MaestroCommand, Orchestra.CommandMetadata) -> Unit = { _, _ -> },
+    ): FlowResult {
+        val result = FlowResult()
+        val driver = driver {
+            element { id = "Button"; bounds = Bounds(0, 0, 100, 100) }
+        }
+        Maestro(driver).use {
+            runBlocking {
+                Orchestra(
+                    it,
+                    lookupTimeoutMs = 0L,
+                    optionalLookupTimeoutMs = 0L,
+                    onCommandFailed = { _, _, e ->
+                        result.failures.add(e)
+                        Orchestra.ErrorResolution.FAIL
+                    },
+                    onCommandWarned = { _, command -> result.warned.add(command) },
+                    onCommandMetadataUpdate = { command, metadata ->
+                        result.metadata[command] = metadata
+                        metadata.labeledCommand?.let { label -> result.labels[command] = label }
+                        onMetadata(command, metadata)
+                    },
+                ).runFlow(commands.toList())
+            }
+        }
+        return result
+    }
+
+    private fun shell(command: String, workingDirectory: String? = null, optional: Boolean = false) =
+        MaestroCommand(
+            RunShellCommand(
+                command = command,
+                workingDirectory = workingDirectory,
+                condition = null,
+                optional = optional,
+            )
+        )
+
+    private fun script(script: String) = MaestroCommand(EvalScriptCommand("\${$script}"))
+
+    private fun check(expression: String) =
+        MaestroCommand(AssertConditionCommand(Condition(scriptCondition = "\${$expression}")))
+
+    private fun tap(label: String) =
+        MaestroCommand(tapOnElement = TapOnElementCommand(selector = ElementSelector(idRegex = "Button"), label = label))
+
+    private fun captureStderr(block: () -> Unit): String {
+        val originalErr = System.err
+        val buffer = java.io.ByteArrayOutputStream()
+        System.setErr(java.io.PrintStream(buffer))
+        try {
+            block()
+        } finally {
+            System.setErr(originalErr)
+        }
+        return buffer.toString().trim()
+    }
+
+    @Test
+    fun `Case 133 - an assertTrue with a missing quote fails the flow`() {
+        val commands = readCommands("133_assert_true_missing_quote")
+        val driver = driver {
+        }
+
+        assertThrows<Exception> {
+            Maestro(driver).use {
+                runBlocking {
+                    orchestra(it).runFlow(commands)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Case 134 - an evalScript with a missing quote fails the flow`() {
+        val commands = readCommands("134_eval_script_missing_quote")
+        val driver = driver {
+        }
+
+        assertThrows<Exception> {
+            Maestro(driver).use {
+                runBlocking {
+                    orchestra(it).runFlow(commands)
+                }
+            }
+        }
     }
 
     private fun orchestra(

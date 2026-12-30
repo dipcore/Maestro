@@ -34,6 +34,7 @@ import maestro.orchestra.MaestroOnFlowStart
 import maestro.orchestra.OpenLinkCommand
 import maestro.orchestra.PasteTextCommand
 import maestro.orchestra.PressKeyCommand
+import maestro.orchestra.RebootCommand
 import maestro.orchestra.RepeatCommand
 import maestro.orchestra.RunFlowCommand
 import maestro.orchestra.RunScriptCommand
@@ -543,6 +544,31 @@ internal class YamlCommandReaderTest {
             )),
             KillAppCommand(
                 appId = "com.example.app"
+            ),
+        )
+    }
+
+    @Test
+    fun reboot(
+        @YamlFile("030_reboot.yaml") commands: List<Command>,
+    ) {
+        assertThat(commands).containsExactly(
+            ApplyConfigurationCommand(MaestroConfig(
+                appId = "com.example.app"
+            )),
+            // bare `- reboot` defaults to the flow's appId
+            RebootCommand(
+                appId = "com.example.app"
+            ),
+            // `- reboot: <appId>` overrides it
+            RebootCommand(
+                appId = "com.other.app"
+            ),
+            // map form: explicit timeout + label, appId still defaulted
+            RebootCommand(
+                appId = "com.example.app",
+                timeoutMs = 60000,
+                label = "Reboot the box"
             ),
         )
     }

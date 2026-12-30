@@ -27,6 +27,7 @@ import maestro.SwipeDirection
 import maestro.TapRepeat
 import maestro.js.JsEngine
 import maestro.orchestra.util.Env.evaluateScripts
+import maestro.orchestra.util.Env.evaluateScriptsLenient
 import maestro.orchestra.util.InputRandomTextHelper
 import com.fasterxml.jackson.annotation.JsonIgnore
 
@@ -87,7 +88,7 @@ data class SwipeCommand(
             elementSelector = elementSelector?.evaluateScripts(jsEngine),
             startRelative = startRelative?.evaluateScripts(jsEngine),
             endRelative = endRelative?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -151,7 +152,7 @@ data class ScrollUntilVisibleCommand(
             selector = selector.evaluateScripts(jsEngine),
             scrollDuration = scrollDuration.evaluateScripts(jsEngine).speedToDuration(),
             timeout = timeout.evaluateScripts(jsEngine).timeoutToMillis(),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -186,7 +187,7 @@ class ScrollCommand(
     }
 
     override fun evaluateScripts(jsEngine: JsEngine): ScrollCommand {
-        return if (label == null) this else ScrollCommand(label = label.evaluateScripts(jsEngine), optional = optional)
+        return if (label == null) this else ScrollCommand(label = label.evaluateScriptsLenient(jsEngine), optional = optional)
     }
 }
 
@@ -213,7 +214,7 @@ class BackPressCommand(
     }
 
     override fun evaluateScripts(jsEngine: JsEngine): BackPressCommand {
-        return if (label == null) this else BackPressCommand(label = label.evaluateScripts(jsEngine), optional = optional)
+        return if (label == null) this else BackPressCommand(label = label.evaluateScriptsLenient(jsEngine), optional = optional)
     }
 }
 
@@ -240,7 +241,7 @@ class HideKeyboardCommand(
     }
 
     override fun evaluateScripts(jsEngine: JsEngine): HideKeyboardCommand {
-        return if (label == null) this else HideKeyboardCommand(label = label.evaluateScripts(jsEngine), optional = optional)
+        return if (label == null) this else HideKeyboardCommand(label = label.evaluateScriptsLenient(jsEngine), optional = optional)
     }
 }
 
@@ -256,7 +257,7 @@ data class CopyTextFromCommand(
     override fun evaluateScripts(jsEngine: JsEngine): CopyTextFromCommand {
         return copy(
             selector = selector.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -270,7 +271,7 @@ data class PasteTextCommand(
         get() = "Paste text"
 
     override fun evaluateScripts(jsEngine: JsEngine): PasteTextCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -294,7 +295,7 @@ data class TapOnElementCommand(
     override fun evaluateScripts(jsEngine: JsEngine): TapOnElementCommand {
         return copy(
             selector = selector.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -320,7 +321,7 @@ data class TapOnPointCommand(
         get() = "${tapOnDescription(longPress, repeat)} on point ($x, $y)"
 
     override fun evaluateScripts(jsEngine: JsEngine): TapOnPointCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -340,7 +341,7 @@ data class TapOnPointV2Command(
     override fun evaluateScripts(jsEngine: JsEngine): TapOnPointV2Command {
         return copy(
             point = point.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -368,7 +369,7 @@ data class AssertCommand(
         return copy(
             visible = visible?.evaluateScripts(jsEngine),
             notVisible = notVisible?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -404,7 +405,7 @@ data class AssertConditionCommand(
         return copy(
             condition = condition.evaluateScripts(jsEngine),
             timeout = timeout?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -416,7 +417,7 @@ data class AssertNoDefectsWithAICommand(
     override val originalDescription: String
         get() = "Assert no defects with AI"
 
-    override fun evaluateScripts(jsEngine: JsEngine): Command = copy(label = label?.evaluateScripts(jsEngine))
+    override fun evaluateScripts(jsEngine: JsEngine): Command = copy(label = label?.evaluateScriptsLenient(jsEngine))
 }
 
 data class AssertWithAICommand(
@@ -430,7 +431,7 @@ data class AssertWithAICommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             assertion = assertion.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -447,7 +448,7 @@ data class ExtractTextWithAICommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             query = query.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -464,7 +465,7 @@ data class InputTextCommand(
     override fun evaluateScripts(jsEngine: JsEngine): InputTextCommand {
         return copy(
             text = text.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -510,7 +511,7 @@ data class LaunchAppCommand(
                 val value = it.value
                 it.key.evaluateScripts(jsEngine) to if (value is String) value.evaluateScripts(jsEngine) else it.value
             },
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -527,7 +528,7 @@ data class ApplyConfigurationCommand(
     override fun evaluateScripts(jsEngine: JsEngine): ApplyConfigurationCommand {
         return copy(
             config = config.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -551,7 +552,7 @@ data class OpenLinkCommand(
     override fun evaluateScripts(jsEngine: JsEngine): OpenLinkCommand {
         return copy(
             link = link.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -566,7 +567,7 @@ data class PressKeyCommand(
         get() = "Press ${code.description} key"
 
     override fun evaluateScripts(jsEngine: JsEngine): PressKeyCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -583,7 +584,7 @@ data class EraseTextCommand(
         }
 
     override fun evaluateScripts(jsEngine: JsEngine): EraseTextCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 
 }
@@ -600,7 +601,7 @@ data class TakeScreenshotCommand(
     override fun evaluateScripts(jsEngine: JsEngine): TakeScreenshotCommand {
         return copy(
             path = path.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -617,8 +618,36 @@ data class StopAppCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             appId = appId.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
+    }
+}
+
+/**
+ * Reboot the device and wait until [appId] is the resumed (foreground) app again.
+ *
+ * Deliberately narrow: it reboots and waits for the app to resume, nothing else. It does not
+ * force-stop, relaunch, verify playback or check any view — a flow composes those itself.
+ */
+data class RebootCommand(
+    val appId: String,
+    val timeoutMs: Long = REBOOT_DEFAULT_TIMEOUT_MS,
+    override val label: String? = null,
+    override val optional: Boolean = false,
+) : Command {
+
+    override val originalDescription: String
+        get() = "Reboot device and wait for $appId"
+
+    override fun evaluateScripts(jsEngine: JsEngine): Command {
+        return copy(
+            appId = appId.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
+        )
+    }
+
+    companion object {
+        const val REBOOT_DEFAULT_TIMEOUT_MS = 300_000L
     }
 }
 
@@ -634,7 +663,7 @@ data class KillAppCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             appId = appId.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -651,7 +680,7 @@ data class ClearStateCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             appId = appId.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -665,7 +694,7 @@ class ClearKeychainCommand(
         get() = "Clear keychain"
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return if (label == null) this else ClearKeychainCommand(label = label.evaluateScripts(jsEngine), optional = optional)
+        return if (label == null) this else ClearKeychainCommand(label = label.evaluateScriptsLenient(jsEngine), optional = optional)
     }
 
     override fun equals(other: Any?): Boolean {
@@ -707,7 +736,7 @@ data class InputRandomCommand(
         get() = "Input text random $inputType"
 
     override fun evaluateScripts(jsEngine: JsEngine): InputRandomCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -747,7 +776,7 @@ data class RunFlowCommand(
         return copy(
             condition = condition?.evaluateScripts(jsEngine),
             config = config?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -766,7 +795,7 @@ data class SetLocationCommand(
         return copy(
             latitude = latitude.evaluateScripts(jsEngine),
             longitude = longitude.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -785,7 +814,7 @@ data class SetOrientationCommand(
     }
 
     override fun evaluateScripts(jsEngine: JsEngine): SetOrientationCommand {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -825,7 +854,7 @@ data class RepeatCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             times = times?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -856,7 +885,7 @@ data class RetryCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             maxRetries = maxRetries?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -876,7 +905,7 @@ data class DefineVariablesCommand(
             env = env.mapValues { (_, value) ->
                 value.evaluateScripts(jsEngine)
             },
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -905,11 +934,15 @@ data class RunScriptCommand(
                 value.evaluateScripts(jsEngine)
             },
             condition = condition?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
 
+/**
+ * Runs [command] directly, with no shell: pipes, `&&`, `$VAR` and redirects need `sh -c "..."`.
+ * `${...}` is evaluated by Maestro, so escape it as `\${...}` to leave it to the shell.
+ */
 data class RunShellCommand(
     val command: String,
     val env: Map<String, String> = emptyMap(),
@@ -932,9 +965,11 @@ data class RunShellCommand(
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
+            command = command.evaluateScripts(jsEngine),
+            workingDirectory = workingDirectory?.evaluateScripts(jsEngine),
             env = env.mapValues { (_, value) -> value.evaluateScripts(jsEngine) },
             condition = condition?.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -949,7 +984,7 @@ data class WaitForAnimationToEndCommand(
         get() = "Wait for animation to end"
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -963,7 +998,7 @@ data class EvalScriptCommand(
         get() = "Run $scriptString"
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 
 }
@@ -1014,7 +1049,7 @@ data class TravelCommand(
                     longitude = it.longitude.evaluateScripts(jsEngine)
                 )
             },
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 
@@ -1032,7 +1067,7 @@ data class StartRecordingCommand(
     override fun evaluateScripts(jsEngine: JsEngine): StartRecordingCommand {
         return copy(
             path = path.evaluateScripts(jsEngine),
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -1049,7 +1084,7 @@ data class AddMediaCommand(
     override fun evaluateScripts(jsEngine: JsEngine): Command {
         return copy(
             mediaPaths = mediaPaths.map { it.evaluateScripts(jsEngine) },
-            label = label?.evaluateScripts(jsEngine),
+            label = label?.evaluateScriptsLenient(jsEngine),
         )
     }
 }
@@ -1064,7 +1099,7 @@ data class StopRecordingCommand(
         get() = "Stop recording"
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -1085,7 +1120,7 @@ data class SetAirplaneModeCommand(
         }
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 
@@ -1097,7 +1132,7 @@ data class ToggleAirplaneModeCommand(
         get() = "Toggle airplane mode"
 
     override fun evaluateScripts(jsEngine: JsEngine): Command {
-        return copy(label = label?.evaluateScripts(jsEngine))
+        return copy(label = label?.evaluateScriptsLenient(jsEngine))
     }
 }
 

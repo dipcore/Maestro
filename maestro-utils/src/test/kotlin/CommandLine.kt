@@ -1,5 +1,17 @@
-import maestro.utils.CommandLine.escapeCommandLineOutput
+import maestro.utils.CommandLine
+import maestro.utils.CommandLine.normalizeCommandLineOutput
 import maestro.utils.CommandLine.parseCommand
+import maestro.utils.CommandLine.runCommand
+import java.io.File
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -43,28 +55,88 @@ class CommandLineTest {
     }
 
     @Test
-    fun `escapeShellOutput escapes backslashes and double quotes`() {
-        assertEquals("foo\\\\bar", escapeCommandLineOutput("foo\\bar"))
-        assertEquals("\\\"quoted\\\"", escapeCommandLineOutput("\"quoted\""))
+    fun `normalizeCommandLineOutput normalizes newlines and trims`() {
+        assertEquals("foo\nbar\nbaz", normalizeCommandLineOutput("foo\r\nbar\rbaz  \n\n"))
+        assertEquals("a\\b \"c\"", normalizeCommandLineOutput("a\\b \"c\"\n"))
     }
 
     @Test
-    fun `escapeShellOutput converts newlines and removes carriage returns`() {
-        assertEquals("foo\\nbar", escapeCommandLineOutput("foo\nbar"))
-        assertEquals("foo\\nbar", escapeCommandLineOutput("foo\r\nbar"))
-        assertEquals("foo\\nbar", escapeCommandLineOutput("foo\rbar\n"))
+    fun `runCommand returns exit code and both streams`() {
+        val result = runCommand("sh -c \"echo out; echo err >&2; exit 3\"")
+
+        assertEquals(CommandLine.Result(3, "out\n", "err\n"), result)
     }
 
     @Test
-    fun `escapeShellOutput trims trailing whitespace`() {
-        assertEquals("foo", escapeCommandLineOutput("foo   "))
-        assertEquals("foo\\nbar", escapeCommandLineOutput("foo\nbar   "))
+    fun `parseCommand keeps backslashes that do not escape anything`() {
+        assertEquals(listOf("C:\\tools\\adb.exe", "devices"), parseCommand("C:\\tools\\adb.exe devices"))
+        assertEquals(listOf("echo", "a\\b"), parseCommand("echo \"a\\b\""))
+        assertEquals(listOf("grep", "a\\\\.b\\\"c"), parseCommand("grep 'a\\\\.b\\\"c'"))
+        assertEquals(listOf("echo", "a\\"), parseCommand("echo a\\"))
     }
 
     @Test
-    fun `escapeShellOutput handles combined cases`() {
-        val input = "  \"foo\\bar\"\r\nbaz  "
-        val expected = "\\\"foo\\\\bar\\\"\\nbaz"
-        assertEquals(expected, escapeCommandLineOutput(input))
+    fun `parseCommand keeps empty quoted arguments`() {
+        assertEquals(listOf("cmd", "", "x", ""), parseCommand("cmd \"\" x ''"))
+    }
+
+    @Test
+    fun `runCommand does not deadlock on output larger than the pipe buffer`() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            runCommand("sh -c \"head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2\"")
+        }
+    }
+
+    @Test
+    fun `runCommand closes stdin of the child`() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            runCommand("cat")
+        }
+    }
+
+    @Test
+    fun `runCommand returns when a background grandchild keeps stdout open`() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            runCommand("sh -c \"sleep 20 & echo hi\"")
+        }
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            runCommand("sh -c \"sleep 20 & echo hi\"", timeout = 3000)
+        }
+    }
+
+    @Test
+    fun `runCommand kills descendants on timeout`() {
+        val marker = File.createTempFile("maestro", "marker").apply { delete() }
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            assertThrows(TimeoutException::class.java) {
+                runCommand("sh -c \"(sleep 2; touch ${marker.absolutePath}) & wait\"", timeout = 500)
+            }
+        }
+        Thread.sleep(3000)
+        assertFalse(marker.exists())
+    }
+
+    @Test
+    fun `runCommand kills the process tree and keeps the interrupt flag when interrupted`() {
+        val pidFile = File.createTempFile("maestro", "pid").apply { deleteOnExit() }
+        var thrown: Throwable? = null
+        var interrupted = false
+        val runner = thread {
+            try {
+                runCommand("sh -c \"sleep 20 & echo \$! > ${pidFile.absolutePath}; wait\"")
+            } catch (e: Throwable) {
+                thrown = e
+                interrupted = Thread.currentThread().isInterrupted
+            }
+        }
+        while (!pidFile.readText().endsWith("\n")) Thread.sleep(10)
+
+        runner.interrupt()
+        runner.join(5000)
+
+        assertInstanceOf(InterruptedException::class.java, thrown)
+        assertTrue(interrupted)
+        val child = ProcessHandle.of(pidFile.readText().trim().toLong())
+        if (child.isPresent) child.get().onExit().get(5, TimeUnit.SECONDS)
     }
 }

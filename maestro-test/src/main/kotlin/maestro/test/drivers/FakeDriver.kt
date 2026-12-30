@@ -127,6 +127,12 @@ class FakeDriver : Driver {
         events.add(Event.KillApp(appId))
     }
 
+    override fun reboot(appId: String, timeoutMs: Long) {
+        ensureOpen()
+
+        events.add(Event.Reboot(appId))
+    }
+
     override fun clearAppState(appId: String) {
         ensureOpen()
 
@@ -475,6 +481,10 @@ class FakeDriver : Driver {
         ) : Event()
 
         data class KillApp(
+            val appId: String
+        ) : Event()
+
+        data class Reboot(
             val appId: String
         ) : Event()
 

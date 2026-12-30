@@ -103,10 +103,10 @@ internal class CommandDescriptionTest {
             selector = ElementSelector(textRegex = "ignore"),
             label = "Value is \${notDefined}",
         )
-        // Should not throw; the expression evaluates to a stringified undefined.
+        // Should not throw; the unresolved expression is kept as is.
         val evaluated = tap.evaluateScripts(jsEngine)
-        assertThat(evaluated.label).isNotNull()
-        assertThat(evaluated.description()).startsWith("Value is ")
+        assertThat(evaluated.label).isEqualTo("Value is \${notDefined}")
+        assertThat(evaluated.description()).isEqualTo("Value is \${notDefined}")
 
         jsEngine.close()
     }

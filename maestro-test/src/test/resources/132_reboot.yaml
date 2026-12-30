@@ -1,0 +1,4 @@
+appId: com.example.app
+---
+- reboot
+- reboot: another.app

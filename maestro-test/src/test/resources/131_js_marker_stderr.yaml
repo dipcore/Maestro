@@ -1,0 +1,6 @@
+appId: com.example.app
+---
+- evalScript: ${output.bugCount = 4}
+- evalScript: ${console.log('BUG_COUNT=' + output.bugCount + '/50')}
+- evalScript: ${console.log('plain log message')}
+- evalScript: ${console.log('lower_case=1')}

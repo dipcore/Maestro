@@ -51,6 +51,7 @@ import maestro.orchestra.MaestroConfig
 import maestro.orchestra.OpenLinkCommand
 import maestro.orchestra.PasteTextCommand
 import maestro.orchestra.PressKeyCommand
+import maestro.orchestra.RebootCommand
 import maestro.orchestra.RepeatCommand
 import maestro.orchestra.RetryCommand
 import maestro.orchestra.RunFlowCommand
@@ -117,6 +118,7 @@ data class YamlFluentCommand(
     val extendedWaitUntil: YamlExtendedWaitUntil? = null,
     val stopApp: YamlStopApp? = null,
     val killApp: YamlKillApp? = null,
+    val reboot: YamlReboot? = null,
     val clearState: YamlClearState? = null,
     val runFlow: YamlRunFlow? = null,
     val setLocation: YamlSetLocation? = null,
@@ -367,6 +369,17 @@ data class YamlFluentCommand(
                         appId = killApp.appId ?: appId,
                         label = killApp.label,
                         optional = killApp.optional,
+                    )
+                )
+            )
+
+            reboot != null -> listOf(
+                MaestroCommand(
+                    RebootCommand(
+                        appId = reboot.appId ?: appId,
+                        timeoutMs = reboot.timeout ?: RebootCommand.REBOOT_DEFAULT_TIMEOUT_MS,
+                        label = reboot.label,
+                        optional = reboot.optional,
                     )
                 )
             )
